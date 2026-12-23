@@ -21,6 +21,7 @@ class Project:
     pharo: list = field(default_factory=list)
     needs: list = field(default_factory=list)
     settle: int = 3
+    quick: bool = False
     kind: str = ""
     why: str = ""
     skip: list = field(default_factory=list)
@@ -72,11 +73,13 @@ def read_projects(folder=FOLDER):
     return {p.name: p for p in (read_project(path) for path in sorted(Path(folder).glob("*.json")))}
 
 
-def choose(names, folder=FOLDER):
-    """Answer the projects for `Bloc`, `Bloc@badee14273`, or the path of a project file; all of them for no name."""
+def choose(names, everything=False, folder=FOLDER):
+    """Answer the projects for `Bloc`, `Bloc@badee14273`, or the path of a project file; the quick ones for no name."""
     known = read_projects(folder)
+    if everything and names:
+        raise Problem("give projects or --all, not both")
     if not names:
-        return [(project, None) for project in known.values()]
+        return [(project, None) for project in known.values() if everything or project.quick]
     by_name = {name.lower(): project for name, project in known.items()}
     chosen = []
     for name in names:

@@ -9,6 +9,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "data",
  "why": "Object-relational mapping. Its integration tests need a database server and do not run."
 }

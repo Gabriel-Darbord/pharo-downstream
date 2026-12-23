@@ -9,6 +9,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "language extension",
  "why": "Puts code around any method, by changing compiled methods."
 }

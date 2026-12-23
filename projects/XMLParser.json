@@ -9,6 +9,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "parsing",
  "why": "Many projects read XML with it."
 }

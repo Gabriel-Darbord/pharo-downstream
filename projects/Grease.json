@@ -12,6 +12,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "web",
  "why": "The portability layer of Seaside: a list of what a platform must have."
 }

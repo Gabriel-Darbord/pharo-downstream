@@ -9,6 +9,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "data",
  "why": "JSON. Many projects need it."
 }

@@ -107,6 +107,12 @@ class ProjectsTest(unittest.TestCase):
         project = Project("X", "github://owner/name:main/src", "X", [], commit="abc")
         self.assertEqual(project.address, "github://owner/name:abc/src")
 
+    def test_no_name_is_the_quick_ones(self):
+        self.assertTrue(5 <= len(choose([])) <= 12)
+        self.assertEqual(len(choose([], everything=True)), len(read_projects()))
+        with self.assertRaises(Problem):
+            choose(["Bloc"], everything=True)
+
     def test_choice_with_a_commit(self):
         self.assertEqual([(p.name, c) for p, c in choose(["bloc@badee14273", "Toplo"])], [("Bloc", "badee14273"), ("Toplo", None)])
         with self.assertRaisesRegex(Problem, "there is no project Blok"):

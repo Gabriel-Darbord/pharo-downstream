@@ -83,7 +83,8 @@ def add_used(command):
 
 def add_choice(command):
     command.add_argument("projects", nargs="*", metavar="project",
-                         help="`Bloc`, `Bloc@badee14273`, or a project file. All of the list when there is none")
+                         help="`Bloc`, `Bloc@badee14273`, or a project file (default: the quick ones of the list)")
+    command.add_argument("--all", action="store_true", help="all the projects of the list. This can take hours")
     add_settings(command)
 
 
@@ -184,7 +185,7 @@ def run_in_one_image(options):
 
     with ThreadPoolExecutor(max(1, options.jobs)) as pool:
         try:
-            bad = sum(not good for good in pool.map(run, choose(options.projects)))
+            bad = sum(not good for good in pool.map(run, choose(options.projects, options.all)))
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             runner.sandbox.stop_all()
@@ -196,7 +197,7 @@ def make_comparison(options, without, with_change):
     if options.repeat < 2:
         raise Problem("--repeat must be 2 or more: one run cannot tell a new failure from a random one")
     runner = make_runner(options, max(without.series, with_change.series))
-    chosen = choose(options.projects)
+    chosen = choose(options.projects, options.all)
     folder = options.out or Path("downstream-reports") / default_folder(without, with_change)
     folder.mkdir(parents=True, exist_ok=True)
     comparison = Comparison(runner, without, with_change, folder.resolve(), repeat=options.repeat,
@@ -214,9 +215,9 @@ def make_runner(options, series):
 
 
 def list_projects(options):
-    for project, _ in choose([]):
+    for project, _ in choose([], everything=True):
         versions = ", ".join(map(str, project.pharo)) or "all"
-        print(f"{project.name:28} {project.kind:22} Pharo {versions:12} {project.web}")
+        print(f"{project.name:16} {'quick' if project.quick else '':6} {project.kind:22} Pharo {versions:12} {project.web}")
     return 0
 
 

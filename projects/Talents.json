@@ -9,6 +9,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "language extension",
  "why": "Adds a trait to one object."
 }

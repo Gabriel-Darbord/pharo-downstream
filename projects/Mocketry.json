@@ -11,6 +11,7 @@
   14,
   15
  ],
+ "quick": true,
  "kind": "language extension",
  "why": "Mock objects. It takes the place of any message that an object receives."
 }
