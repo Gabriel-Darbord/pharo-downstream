@@ -1,0 +1,14 @@
+{
+ "repository": "github://svenvc/NeoCSV/repository",
+ "baseline": "NeoCSV",
+ "tests": [
+  "Neo-CSV*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "data",
+ "why": "CSV files."
+}

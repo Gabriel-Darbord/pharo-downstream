@@ -1,0 +1,14 @@
+{
+ "repository": "github://noha/mustache/repository",
+ "baseline": "Mustache",
+ "tests": [
+  "Mustache-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "web",
+ "why": "A template engine."
+}

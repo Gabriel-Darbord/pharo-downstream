@@ -1,0 +1,12 @@
+{
+ "repository": "github://zeroflag/Teapot/source",
+ "baseline": "Teapot",
+ "tests": [
+  "Teapot-Tests"
+ ],
+ "pharo": [
+  13
+ ],
+ "kind": "web",
+ "why": "A small web framework on Zinc. Its tests start a server on the local machine."
+}

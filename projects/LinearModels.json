@@ -1,0 +1,17 @@
+{
+ "repository": "github://pharo-ai/linear-models/src",
+ "baseline": "AILinearModels",
+ "tests": [
+  "AI-LinearModels*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "needs": [
+  "native library: LAPACK"
+ ],
+ "kind": "data",
+ "why": "Machine learning written in Pharo only."
+}

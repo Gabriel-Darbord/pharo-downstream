@@ -1,0 +1,34 @@
+{
+ "repository": "github://pharo-graphics/Toplo/src",
+ "baseline": "Toplo",
+ "tests": [
+  "Toplo*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "needs": [
+  "display"
+ ],
+ "files": [
+  {
+   "url": "https://github.com/microsoft/cascadia-code/raw/v2111.01/sources/vtt_data/CascadiaCode_VTT.ttf",
+   "under": "pharo-local/iceberg/pharo-graphics/Alexandrie/tests/fonts",
+   "to": "pharo-local/iceberg/pharo-graphics/Alexandrie/tests/fonts/downloaded/CascadiaCode_VTT.ttf"
+  },
+  {
+   "url": "https://github.com/googlefonts/noto-emoji/raw/v2018-08-10-unicode11/fonts/NotoColorEmoji.ttf",
+   "under": "pharo-local/iceberg/pharo-graphics/Alexandrie/tests/fonts",
+   "to": "pharo-local/iceberg/pharo-graphics/Alexandrie/tests/fonts/downloaded/NotoColorEmoji.ttf"
+  },
+  {
+   "url": "https://github.com/adobe-fonts/source-code-pro/raw/2.042R-u/1.062R-i/1.026R-vf/VF/SourceCodeVF-Upright.otf",
+   "under": "pharo-local/iceberg/pharo-graphics/Alexandrie/tests/fonts",
+   "to": "pharo-local/iceberg/pharo-graphics/Alexandrie/tests/fonts/downloaded/SourceCodeVF-Upright.otf"
+  }
+ ],
+ "kind": "user interface",
+ "why": "Widgets on top of Bloc."
+}

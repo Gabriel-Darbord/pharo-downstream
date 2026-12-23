@@ -1,0 +1,12 @@
+{
+ "repository": "github://j-brant/SmaCC/src",
+ "baseline": "SmaCC",
+ "tests": [
+  "SmaCC_*"
+ ],
+ "pharo": [
+  13
+ ],
+ "kind": "parsing",
+ "why": "A compiler compiler with parsers for twenty languages, which it generates into the image."
+}

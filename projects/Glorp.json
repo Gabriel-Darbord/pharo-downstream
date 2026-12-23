@@ -1,0 +1,14 @@
+{
+ "repository": "github://pharo-rdbms/glorp/src",
+ "baseline": "Glorp",
+ "tests": [
+  "Glorp-Unit-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "data",
+ "why": "Object-relational mapping. Its integration tests need a database server and do not run."
+}

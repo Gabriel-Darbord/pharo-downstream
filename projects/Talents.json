@@ -1,0 +1,14 @@
+{
+ "repository": "github://pharo-contributions/pharo-talents/src",
+ "baseline": "Talents",
+ "tests": [
+  "Talents-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "language extension",
+ "why": "Adds a trait to one object."
+}

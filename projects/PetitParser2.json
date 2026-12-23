@@ -1,0 +1,14 @@
+{
+ "repository": "github://kursjan/petitparser2",
+ "baseline": "PetitParser2",
+ "tests": [
+  "PetitParser2*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "parsing",
+ "why": "Parser combinators with an optimizer that rewrites the graph of parsers."
+}

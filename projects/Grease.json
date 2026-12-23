@@ -1,0 +1,17 @@
+{
+ "repository": "github://SeasideSt/Grease/repository",
+ "baseline": "Grease",
+ "groups": [
+  "Tests"
+ ],
+ "tests": [
+  "Grease-Tests*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "web",
+ "why": "The portability layer of Seaside: a list of what a platform must have."
+}

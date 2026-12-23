@@ -1,0 +1,16 @@
+{
+ "repository": "github://dionisiydk/Mocketry",
+ "baseline": "Mocketry",
+ "tests": [
+  "Mocketry-*",
+  "StateSpecs-*",
+  "Ghost-*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "language extension",
+ "why": "Mock objects. It takes the place of any message that an object receives."
+}

@@ -1,0 +1,14 @@
+{
+ "repository": "github://ApptiveGrid/Soil/src",
+ "baseline": "Soil",
+ "tests": [
+  "Soil-*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "data",
+ "why": "An object database that writes its own format to files."
+}

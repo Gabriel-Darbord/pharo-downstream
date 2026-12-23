@@ -1,0 +1,14 @@
+{
+ "repository": "github://PolyMathOrg/DataFrame/src",
+ "baseline": "DataFrame",
+ "tests": [
+  "DataFrame*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "data",
+ "why": "Tables of data, with an inspector."
+}

@@ -1,0 +1,17 @@
+{
+ "repository": "github://svenvc/ztimestamp/repository",
+ "baseline": "ZTimestamp",
+ "tests": [
+  "ZTimestamp-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "needs": [
+  "time zones"
+ ],
+ "kind": "data",
+ "why": "Points in time in UTC, and their formats."
+}
