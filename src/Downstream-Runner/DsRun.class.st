@@ -86,6 +86,17 @@ DsRun >> commits [
 		  as: Array
 ]
 
+{ #category : 'testing' }
+DsRun >> forSuiteOf: aClass do: aBlock [
+	"To build a suite and to start its resources runs code of the project."
+
+	^ aBlock
+		  on: Error
+		  do: [ :e |
+				  journal event: 'suite-error' with: { ('test' -> aClass name asString) } exception: e.
+				  #(  ) ]
+]
+
 { #category : 'accessing' }
 DsRun >> journal: aJournal [
 
@@ -105,6 +116,7 @@ DsRun >> load: aDictionary [
 	journal event: 'loaded' with: {
 			('ms' -> (Time millisecondsSince: start)).
 			('commits' -> self commits).
+			('projects' -> self newProjects).
 			('undeclared' -> self newUndeclared) }
 ]
 
@@ -137,7 +149,10 @@ DsRun >> namesOf: tests [
 			count := seen occurrencesOf: name.
 			names at: each put: (count = 1
 					 ifTrue: [ name ]
-					 ifFalse: [ name , ' ' , count printString ]) ].
+					 ifFalse: [
+							 '{1} {2}' format: {
+									 name.
+									 count } ]) ].
 	^ names
 ]
 
@@ -151,6 +166,19 @@ DsRun >> newMethods [
 DsRun >> newPackages [
 
 	^ self packages reject: [ :each | stockPackages includes: each ]
+]
+
+{ #category : 'private' }
+DsRun >> newProjects [
+	"The baselines that the load brought, with the address each was asked for."
+
+	^ (self class registeredProjects reject: [ :each | stockProjects includes: each projectName ])
+		  collect: [ :each |
+				  OrderedDictionary new
+					  at: 'name' put: each projectName;
+					  at: 'repository' put: (each projectSpec repositoryDescriptions ifEmpty: [ '' ] ifNotEmpty: [ :all | all first asString ]);
+					  yourself ]
+		  as: Array
 ]
 
 { #category : 'private' }
@@ -207,8 +235,8 @@ DsRun >> resolve: anException loaded: aRegistration incoming: anotherRegistratio
 				  ifTrue: [ 'image' ]
 				  ifFalse: [ 'incoming' ])) }.
 	^ isStock
-		  ifTrue: [ anException useLoadedVersion ]
-		  ifFalse: [ anException useIncomingVersion ]
+		  ifTrue: [ anException useLoaded ]
+		  ifFalse: [ anException useIncoming ]
 ]
 
 { #category : 'running' }
@@ -216,32 +244,50 @@ DsRun >> run [
 
 	self start.
 	(self requestAt: 'probes') ifNotNil: [ :probes | (DsProbe journal: journal) applyAll: probes ].
-	(self requestAt: 'load') ifNotNil: [ :spec | self load: spec ].
-	self settle.
-	self writeInventory.
-	(self requestAt: 'packages') ifNotNil: [ :patterns | self runTestsOf: patterns ].
-	self settle.
+	(self requestAt: 'load') ifNotNil: [ :spec |
+			self load: spec.
+			self settle: 'after the load'.
+			self writeInventory ].
+	(self requestAt: 'packages') ifNotNil: [ :patterns |
+			self runTestsOf: patterns.
+			self settle: 'after the tests' ].
 	journal event: 'finished'
+]
+
+{ #category : 'testing' }
+DsRun >> run: tests of: aClass with: aResult [
+	"One suite for each class, so that a test resource that does not start costs only the tests that need it."
+
+	self forSuiteOf: aClass do: [ (DsSuite new addTests: tests) run: aResult ]
 ]
 
 { #category : 'testing' }
 DsRun >> runTestsOf: patterns [
 
-	| tests names |
+	| tests names result |
 	(self requestAt: 'timeLimit') ifNotNil: [ :seconds | TestCase defaultTimeLimitSecs: seconds ].
 	tests := self testsOf: (self testPackagesOf: patterns).
 	names := self namesOf: tests.
 	tests := self chosenOf: tests names: names.
 	journal event: 'tests' with: { ('count' -> tests size) }.
-	self spyDuring: [ (DsSuite new addTests: tests) run: ((DsTestResult journal: journal) names: names) ]
+	result := (DsTestResult journal: journal) names: names.
+	self spyDuring: [
+			(self sorted: (tests collect: [ :each | each class ] as: IdentitySet)) do: [ :class |
+				self run: (tests select: [ :each | each class == class ]) of: class with: result ] ]
 ]
 
 { #category : 'running' }
-DsRun >> settle [
+DsRun >> settle: aString [
 	"A process that the load or a test has started gets the time to fail."
 
-	journal phase: 'settle'.
+	journal phase: aString.
 	(Delay forSeconds: ((self requestAt: 'settle') ifNil: [ 3 ])) wait
+]
+
+{ #category : 'private' }
+DsRun >> sorted: classes [
+
+	^ classes asArray sort: [ :a :b | a name < b name ]
 ]
 
 { #category : 'private' }
@@ -299,20 +345,15 @@ DsRun >> testsIn: aTest [
 DsRun >> testsOf: aCollection [
 
 	| classes |
-	classes := (aCollection flatCollect: [ :each | each definedClasses ]) asArray select: [ :each |
+	classes := (aCollection flatCollect: [ :each | each definedClasses ] as: OrderedCollection) select: [ :each |
 		           each isTestCase and: [ each isAbstract not ] ].
-	^ (classes sort: [ :a :b | a name < b name ]) flatCollect: [ :each | self testsOfClass: each ]
+	^ (self sorted: classes) flatCollect: [ :each | self testsOfClass: each ]
 ]
 
 { #category : 'testing' }
 DsRun >> testsOfClass: aClass [
-	"To build a suite runs code of the project."
 
-	^ [ self testsIn: aClass buildSuite ]
-		  on: Error
-		  do: [ :e |
-				  journal event: 'suite-error' with: { ('test' -> aClass name asString) } exception: e.
-				  #(  ) ]
+	^ self forSuiteOf: aClass do: [ self testsIn: aClass buildSuite ]
 ]
 
 { #category : 'private' }
@@ -326,7 +367,12 @@ DsRun >> usersOf: aVariable [
 
 	| users |
 	users := self newMethods select: [ :each | each hasLiteral: aVariable ].
-	^ (users collect: [ :each | each methodClass name asString , '>>' , each selector asString ] as: Array) sort
+	^ (users
+		   collect: [ :each |
+				   '{1}>>{2}' format: {
+						   each methodClass name.
+						   each selector } ]
+		   as: Array) sort
 ]
 
 { #category : 'loading' }

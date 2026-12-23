@@ -40,11 +40,13 @@ DsStack >> context: aContext [
 { #category : 'private' }
 DsStack >> describe: aContext [
 
-	| method |
+	| method className |
 	method := self methodOf: aContext.
+	className := method methodClass ifNil: [ '?' ] ifNotNil: [ :class | class name ].
 	^ OrderedDictionary new
-		  at: 'method'
-		  put: (method methodClass ifNil: [ '?' ] ifNotNil: [ :class | class name asString ]) , '>>' , method selector asString;
+		  at: 'method' put: ('{1}>>{2}' format: {
+						   className.
+						   method selector });
 		  at: 'receiver' put: (self class classNameOf: aContext receiver);
 		  at: 'package' put: (self packageNameOf: method);
 		  yourself

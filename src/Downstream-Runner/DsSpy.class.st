@@ -25,10 +25,12 @@ Class {
 
 { #category : 'instance creation' }
 DsSpy class >> on: aCompiledMethod [
+	"A spy passes `yourself` on to its method, so the usual cascade would answer the method."
 
-	^ self basicNew
-		  dsMethod: aCompiledMethod;
-		  yourself
+	| spy |
+	spy := self basicNew.
+	spy dsMethod: aCompiledMethod.
+	^ spy
 ]
 
 { #category : 'delegation' }
@@ -55,7 +57,9 @@ DsSpy >> dsMethod: aCompiledMethod [
 { #category : 'accessing' }
 DsSpy >> dsName [
 
-	^ spiedClass name asString , '>>' , spiedMethod selector asString
+	^ '{1}>>{2}' format: {
+			  spiedClass name.
+			  spiedMethod selector }
 ]
 
 { #category : 'installation' }

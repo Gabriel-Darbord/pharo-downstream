@@ -1,7 +1,7 @@
 "
 I write what happens in the image, one JSON object per line, and flush each line at once. The program that started the image reads them, so what happened before a crash or a hang is not lost.
 
-`phase` says what the image does now: `load`, `settle`, or the name of the test that runs. An error of a background process is written with the phase it came in.
+`phase` says what the image does now: `load`, `after the load`, the name of the test that runs, or `after the tests`. An error of a background process is written with the phase it came in.
 
 ```smalltalk
 String streamContents: [ :s |
@@ -32,11 +32,13 @@ DsJournal class >> on: aStream [
 DsJournal >> causeOf: anException [
 	"SUnit says of an error in a process that a test started only that there was one. The error itself is behind it."
 
-	(anException isKindOf: UnhandledException) ifTrue: [ ^ self causeOf: anException exception ].
-	(anException isKindOf: TestFailedByForkedProcess) ifFalse: [ ^ anException ].
-	^ anException executionEnvironment backgroundFailures
-		  ifEmpty: [ anException ]
-		  ifNotEmpty: [ :failures | self causeOf: failures anyOne ]
+	| seen cause |
+	seen := IdentitySet new.
+	cause := anException.
+	[ seen includes: cause ] whileFalse: [
+			seen add: cause.
+			cause := self nextCauseOf: cause ].
+	^ cause
 ]
 
 { #category : 'private' }
@@ -98,6 +100,14 @@ DsJournal >> initialize [
 	super initialize.
 	phase := 'start'.
 	mutex := Mutex new
+]
+
+{ #category : 'private' }
+DsJournal >> nextCauseOf: anException [
+
+	(anException isKindOf: UnhandledException) ifTrue: [ ^ anException exception ].
+	(anException isKindOf: TestFailedByForkedProcess) ifFalse: [ ^ anException ].
+	^ anException executionEnvironment backgroundFailures ifEmpty: [ anException ] ifNotEmpty: [ :failures | failures anyOne ]
 ]
 
 { #category : 'accessing' }
