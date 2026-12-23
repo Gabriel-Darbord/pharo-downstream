@@ -8,9 +8,7 @@
   "OpenPonk*"
  ],
  "pharo": [
-  13,
-  14,
-  15
+  14
  ],
  "kind": "user interface",
  "why": "A diagram editor on Roassal, Spec and Morphic."

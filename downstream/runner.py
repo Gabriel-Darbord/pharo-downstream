@@ -5,6 +5,7 @@ hangs, and starts another one for the tests that are left. See docs/protocol.md.
 """
 
 import hashlib
+import re
 import shutil
 import subprocess
 import time
@@ -167,7 +168,7 @@ class Runner:
                 raise Problem("stopped")
             events = read_json_lines(work / "journal.jsonl")
             end = {"hang": stop == "hang", "slow": stop == TOO_SLOW, "code": code, "memory": no_memory, "crash": crash_summary(work),
-                   "output": tail(work / "output.txt")}
+                   "output": tail(work / "output.txt", 20000)}
             missing = []
             if "load" in request and not any(e["event"] == "loaded" for e in events):
                 text = " ".join(e.get("text", "") for e in events if e["event"] in ("stopped", "warning"))
@@ -285,7 +286,8 @@ class Runner:
             if not loading:
                 return STOPPED
             return LOAD_DEBUGGER if stopped["class"] in ("Halt", "HaltOnce", "Break") else LOAD_ERROR
-        record["error"] = {"class": "", "text": reason(end), "stack": frames(end)}
+        said = None if crashed(end) or end["hang"] or end["slow"] else printed_error(end["output"])
+        record["error"] = said or {"class": "", "text": reason(end), "stack": frames(end)}
         if end["hang"] or end["slow"]:
             return LOAD_HANG if loading else "hang"
         if crashed(end):
@@ -300,6 +302,24 @@ LISTS = {"background": "background", "warning": "warnings", "conflict": "conflic
 def version_line(text):
     """The VM answers several lines. One of them has its version, its commit and its date."""
     return next((line.strip() for line in text.splitlines() if "Commit:" in line), text.split("\n")[0])
+
+
+def printed_error(output):
+    """Read the error that an image without the journal prints before it quits, such as one of its start.
+
+    The image prints it in red, with the stack below the text. A frame such as `Sub(Super)>>foo` runs `Super>>foo`.
+    """
+    printed = re.findall(r"\x1b\[31m(.*?)\x1b\[0m(.*?)(?=\x1b|\Z)", output, re.S)
+    if not printed:
+        return None
+    text, below = printed[-1][0].strip(), printed[-1][1]
+    frames = [f"{sup or cls}>>{selector}" for cls, sup, selector in
+              re.findall(r"^(?:\[ \] in )*([\w ]+?)(?:\(([\w ]+)\))?>>([\w:]+|[^\w\s]+)", below, re.M)]
+    error = {"class": "", "text": text[:2000], "details": {}, "stack": [{"method": f, "receiver": "", "package": ""} for f in frames[:60]]}
+    unknown = re.match(r"Instance of ([\w ]+?) did not understand #(\S+)", text)
+    if unknown:
+        error.update({"class": "MessageNotUnderstood", "details": {"receiver": unknown[1], "selector": unknown[2]}})
+    return error
 
 
 def crashed(end):

@@ -149,6 +149,13 @@ class ReadJournalTest(unittest.TestCase):
     def test_a_loaded_project_whose_image_then_ends(self):
         self.assertEqual(self.read([], code=0)[0], "exited")
 
+    def test_the_error_that_an_image_prints(self):
+        output = ("before\n\x1b[31mInstance of Menu class did not understand #open:\n\x1b[0mByteSymbol(Symbol)>>handle:to:\n"
+                  "Menu class(Object)>>doesNotUnderstand: 'open:'\n[ ] in World>>start\n")
+        outcome, _, made = self.read([], code=1, output=output)
+        self.assertEqual((outcome, made["error"]["details"]), ("exited", {"receiver": "Menu class", "selector": "open:"}))
+        self.assertEqual([f["method"] for f in made["error"]["stack"]], ["Symbol>>handle:to:", "Object>>doesNotUnderstand:", "World>>start"])
+
     def test_version_line(self):
         self.assertEqual(version_line("CoInterpreter\nv12 - Commit: abc - Date: x"), "v12 - Commit: abc - Date: x")
         self.assertEqual(version_line("something"), "something")
