@@ -18,6 +18,7 @@ from .used import PharoSources, packages_of
 MANY_GROUPS = 5
 MANY_SPIES = 3000
 MANY_PROBES = 3
+MANY_STEPS = 6
 KEPT = ("name", "kind", "without", "with", "error")
 
 
@@ -211,22 +212,45 @@ class Comparison:
         undeclared = next((r["load"]["undeclared"] for r in records[1] if r["load"]), [])
         explainer = Explainer(change, *catalogues, Catalogue(inventory), undeclared)
         groups = explainer.group(findings)
-        for group in groups[:MANY_GROUPS]:
+        done = []
+        while len(done) < MANY_GROUPS:
+            # A test can be run alone, so the groups that have one come first. They often explain the others.
+            group = next((g for g in sorted(groups, key=lambda g: not g.tests) if g not in done), None)
+            if group is None:
+                break
+            done.append(group)
+            group.example = group.first
             if group.first["kind"] == "test":
-                group.scope = self.narrow(project, group, records, loaded)
+                group.scope, group.only = self.narrow(project, group, records, loaded)
             if group.cause.confidence in (GUESS, UNKNOWN) and loaded[1]:
                 self.spy(project, group, explainer, loaded[1])
             if self.confirm:
-                self.probe(project, work, group, explainer)
-            record = next((r for r in records[0] if r["load"]), records[0][0])
-            labels = [image.label for image in self.images]
-            group.script, text = write_script(project, record, group, labels, self.runner.test_limit)
-            path = self.folder / "scripts" / group.script
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            if self.confirm:
-                group.checked = self.check_script(project, path)
+                self.probe(project, work, group, explainer, groups)
+            same = next((g for g in done[:-1] if g.cause.text == group.cause.text and self.same_cause(g, group)), None)
+            if same:
+                same.findings += group.findings
+                groups.remove(group)
+                done.remove(group)
+        record = next((r for r in records[0] if r["load"]), records[0][0])
+        for group in [g for g in done if g in groups]:
+            self.add_script(project, record, group)
+        groups.sort(key=lambda g: (-len(g.findings), g.first["name"]))
         return [self.group_json(group) for group in groups]
+
+    @staticmethod
+    def same_cause(one, other):
+        """Whether two groups that name the same cause are one. Where it was tried, it must have worked for both."""
+        return one.cause.confidence == other.cause.confidence != UNKNOWN and (
+            one.cause.confidence == CONFIRMED or not one.tried and not other.tried)
+
+    def add_script(self, project, record, group):
+        labels = [image.label for image in self.images]
+        group.script, text = write_script(project, record, group, labels, self.runner.test_limit)
+        path = self.folder / "scripts" / group.script
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if self.confirm:
+            group.checked = self.check_script(project, path)
 
     def group_json(self, group):
         return {"cause": group.cause.text, "confidence": group.cause.confidence,
@@ -247,10 +271,13 @@ class Comparison:
             return self._change
 
     def narrow(self, project, group, records, loaded):
-        """Find how little shows the failure: the test alone, the tests of its class, or only all of them in order."""
+        """Find how little shows the failure: the test alone, the tests of its class, or only all of them in order.
+
+        Answer the name of this scope, and the tests to run for it. None means all of them.
+        """
         name = group.first["name"]
         if not all(loaded) or group.first["error"]["result"] == "missing":
-            return "test"
+            return "test", [name]
         siblings = [t for t in records[1][0]["tests"] if t.split(">>")[0] == name.split(">>")[0]]
         for scope, only in (("test", [name]), ("class", siblings)):
             def fails(side, only=only):
@@ -259,8 +286,8 @@ class Comparison:
                 self.runner.test(loaded[side], project, record, only=only)
                 return facts(record).get(("test", name), (None,))[0] == BAD
             if self.together(fails, (0, 1)) == [False, True]:
-                return scope
-        return "order"
+                return scope, only
+        return "order", None
 
     def spy(self, project, group, explainer, loaded):
         """Run the failing test once more and see which of the methods that the change touches it goes through."""
@@ -273,7 +300,7 @@ class Comparison:
         group.causes += explainer.from_hits(record["hits"])
         group.causes += explainer.from_sends(group.first["error"])
 
-    def probe(self, project, work, group, explainer):
+    def probe(self, project, work, group, explainer, groups):
         """Put a part of the old image back, load again, and see whether the failure is gone.
 
         A change can take away two things that the same method needs. The second one shows only when the first one is
@@ -281,30 +308,50 @@ class Comparison:
         """
         for cause in [c for c in group.causes if c.probe][:MANY_PROBES]:
             causes = [cause]
-            while len(causes) <= MANY_PROBES:
-                state, error, valid = self.with_probes(project, work, group, [c.probe for c in causes])
+            while len(causes) <= MANY_STEPS:
+                folder = work / f"probe-{uuid.uuid4().hex[:8]}"
+                folder.mkdir()
+                probes = [c.probe for c in causes]
+                record, image = self.runner.run(self.images[1], project, folder, probes=probes, only=group.only)
+                state, error = state_in(record, group.first)
+                valid = state is not None and not record["probeErrors"] and (record["outcome"] == COMPLETED or state == BAD)
                 group.tried.append({"causes": [c.text for c in causes], "state": state, "error": error and error.get("text")})
-                if valid and state != BAD:
+                works = valid and state != BAD
+                if works:
                     confirmed = Cause(" and ".join(c.text for c in causes).replace("and the change", "and"), CONFIRMED)
                     group.causes = [confirmed, *(c for c in group.causes if c is not cause)]
+                    if group.only is not None:
+                        record = self.again(project, 1, record, image)
+                    self.share(record, group, explainer, groups)
+                shutil.rmtree(folder, ignore_errors=True)
+                if works:
                     return
-                known = [c.probe for c in causes]
-                more = [c for c in explainer.causes(error or {}) if c.confidence == LIKELY and c.probe and c.probe not in known]
+                more = [c for c in explainer.causes(error or {}) if c.confidence == LIKELY and c.probe and c.probe not in probes]
                 if not valid or not more:
                     break
                 causes.append(more[0])
 
-    def with_probes(self, project, work, group, probes):
-        """Answer the state of the failure with something put back, its error, and whether the run proves anything."""
-        folder = work / f"probe-{uuid.uuid4().hex[:8]}"
-        folder.mkdir()
-        kind, name = group.first["kind"], group.first["name"]
-        record, _ = self.runner.run(self.images[1], project, folder, probes=probes, only=[name] if kind == "test" else [])
-        shutil.rmtree(folder, ignore_errors=True)
-        state, error = facts(record).get((kind, name), (None, None))
-        if state is None and kind != "test" and record["load"]:
-            state = GOOD
-        return state, error, state is not None and not record["probeErrors"] and (record["outcome"] == COMPLETED or state == BAD)
+    @staticmethod
+    def share(record, group, explainer, groups):
+        """Give the group every failure that its cause explains, and only those.
+
+        `record` is a run of all the tests with the cause put back. A failure that is gone there belongs to the group.
+        One of the group that is still there gets a group of its own.
+        """
+        if record["outcome"] != COMPLETED:
+            return
+
+        def gone(finding):
+            return finding is group.first or state_in(record, finding)[0] == GOOD
+
+        left = [f for f in group.findings if not gone(f)]
+        group.findings = [f for f in group.findings if gone(f)]
+        for other in [g for g in groups if g is not group and g.cause.confidence != CONFIRMED]:
+            group.findings += [f for f in other.findings if gone(f)]
+            other.findings = [f for f in other.findings if not gone(f)]
+            if other.example not in other.findings:
+                other.example = None
+        groups[:] = [g for g in groups if g.findings] + explainer.group(left)
 
     def check_script(self, project, path):
         """Run the script in both stock images. It must pass in the first and fail in the second."""
@@ -314,6 +361,15 @@ class Comparison:
 
 def load_time(errors):
     return [e for e in errors if e["during"] in ("load", "after the load")]
+
+
+def state_in(record, finding):
+    """Answer the state of a finding in one more run, and its error. What is not listed in a finished run is good."""
+    kind = finding["kind"]
+    state, error = facts(record).get((kind, finding["name"]), (None, None))
+    if state is None and kind != "test" and record["load"]:
+        state = GOOD
+    return state, error
 
 
 def strip(finding, frames=12):

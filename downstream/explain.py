@@ -21,13 +21,15 @@ class Cause:
     subject: str = ""
 
 
-@dataclass
+@dataclass(eq=False)
 class Group:
     """Failures with the same cause."""
 
     findings: list
     causes: list = field(default_factory=list)
     scope: str = "test"
+    only: list = field(default_factory=list)
+    example: dict = None
     script: str = None
     checked: dict = None
     tried: list = field(default_factory=list)
@@ -39,7 +41,7 @@ class Group:
     @property
     def first(self):
         """The failure to show: a test when there is one, because a test can be run alone."""
-        return min(self.findings, key=lambda f: (f["kind"] != "test", f["error"]["result"] in ("hang", "crash"), f["name"]))
+        return self.example or min(self.findings, key=lambda f: (f["kind"] != "test", f["error"]["result"] in ("hang", "crash"), f["name"]))
 
     @property
     def tests(self):

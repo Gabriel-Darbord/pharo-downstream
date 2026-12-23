@@ -100,20 +100,36 @@ def page(project, numbers, series, found):
     lines = [f"# {project.name}: Pharo {series} builds {numbers[0]} to {numbers[-1]}", ""]
     if not found:
         return "\n".join([*lines, "**Nothing new** between the two ends.", ""])
-    for entry in found:
-        between = entry["between"]
-        head = f"**Build {entry['bad']} is the first with {many(entry['findings'])}.**" if not between else \
-            f"**{many(entry['findings']).capitalize()} came between build {entry['good']} and build {entry['bad']}.** " \
+    kept = [entry for entry in found if entry["result"].get("new") or "skipped" in entry["result"]]
+    for entry in kept:
+        between, result = entry["between"], entry["result"]
+        names = [f["name"] for f in result["new"]] if "new" in result else entry["findings"]
+        head = f"**Build {entry['bad']} is the first with {many(names)}.**" if not between else \
+            f"**{many(names).capitalize()} came between build {entry['good']} and build {entry['bad']}.** " \
             f"The project cannot tell in {', '.join(map(str, between))}."
         lines += [head, "", f"- Commit of the build: https://github.com/pharo-project/pharo/commit/{entry['commit']}"]
-        for group in entry["result"].get("groups", []):
+        if "skipped" in result:
+            lines.append(f"- Not compared alone: {result['skipped']}")
+        for group in result.get("groups", []):
             lines.append(f"- Cause ({group['confidence']}): {group['cause']}")
-        if not entry["result"].get("new"):
-            lines.append("- Compared alone, these two builds show nothing new: what was found changes from run to run")
-        names = entry["findings"]
-        lines += [f"- `{name}`" for name in names[:10]] + ([f"- and {len(names) - 10} more"] if len(names) > 10 else [])
-        lines += [f"- Report: [{entry['good']}-{entry['bad']}/report.md]({entry['good']}-{entry['bad']}/report.md)", ""]
+        lines += [*listed(names), f"- Report: [{folder(entry)}/report.md]({folder(entry)}/report.md)", ""]
+    named = {finding["name"] for entry in kept for finding in entry["result"].get("new", [])}
+    rest = [entry for entry in found if entry not in kept and not set(entry["findings"]) <= named]
+    if rest:
+        lines += ["**Not found again.** These failures are new between the two ends. The search led to two builds that, compared "
+                  "alone, show nothing new. Such a failure changes from run to run.", ""]
+        for entry in rest:
+            lines += [*listed([name for name in entry["findings"] if name not in named], f", builds {entry['good']} and {entry['bad']}")]
+        lines.append("")
     return "\n".join(lines)
+
+
+def folder(entry):
+    return f"{entry['good']}-{entry['bad']}"
+
+
+def listed(names, more=""):
+    return [f"- `{name}`{more}" for name in names[:10]] + ([f"- and {len(names) - 10} more{more}"] if len(names) > 10 else [])
 
 
 def many(findings):

@@ -28,11 +28,17 @@ A class or a method counts as renamed when a new one has almost the same methods
 
 A test that expects 20 and gets 25 has a short stack. The tool then runs this test once more and watches every method that the change wrote again or added. The ones that the test runs are guesses.
 
-`--confirm` turns a guess into knowledge, or removes it. A change can take away two things that the same method needs. The second one shows only when the first is back, so the tool follows up to three steps.
+`--confirm` turns a guess into knowledge, or removes it. A change can take away two things that the same method needs. The second one shows only when the first is back, so the tool goes on from there, for up to six steps.
+
+A test that fails only after others would pass alone in any case, and prove nothing. It is tried after the same others.
 
 ## Failures with the same cause
 
-Failures are one group when they have the same likely cause. Without a likely cause, they are one group when the class of the error, its text without numbers, and the first method on the stack are the same. The tool looks for the cause of the five largest groups of a project.
+Failures are one group when they have the same likely cause. Without a likely cause, they are one group when the class of the error, its text without numbers, and the first method on the stack are the same. Groups that turn out to have the same cause become one.
+
+With `--confirm`, the groups follow what was seen. The tool runs all the tests of the project with the cause put back. Every failure that is gone there belongs to this cause, whatever its error says. A failure that is still there gets a group of its own.
+
+The tool looks for the cause of five groups of a project, those with a test first.
 
 ## The script
 

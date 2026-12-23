@@ -55,11 +55,22 @@ class StateTest(unittest.TestCase):
         project = Project("Bloc", "github://o/b/src", "Bloc", [])
         group = {"confidence": "likely", "cause": "the change removes `x`"}
         found = [{"good": 170, "bad": 171, "between": [], "commit": "c04", "findings": ["T>>#testA"],
-                  "result": {"new": [1], "groups": [group]}}]
+                  "result": {"new": [{"name": "T>>#testA"}, {"name": "T>>#testB"}], "groups": [group]}},
+                 {"good": 171, "bad": 172, "between": [], "commit": "c05", "findings": ["T>>#testB"], "result": {"new": []}}]
         text = page(project, [160, 170, 171, 180], "15", found)
-        self.assertIn("**Build 171 is the first with 1 new failure.**", text)
+        self.assertIn("**Build 171 is the first with 2 new failures.**", text)
+        self.assertNotIn("172", text)
+        self.assertNotIn("Not found again", text)
         self.assertIn("Cause (likely): the change removes `x`", text)
         self.assertIn("Nothing new", page(project, [160, 180], "15", []))
+
+    def test_what_is_not_found_again_comes_last(self):
+        project = Project("Bloc", "github://o/b/src", "Bloc", [])
+        found = [{"good": 171, "bad": 172, "between": [], "commit": "c05", "findings": ["T>>#testB"], "result": {"new": []}}]
+        text = page(project, [160, 171, 172, 180], "15", found)
+        self.assertNotIn("is the first with", text)
+        self.assertIn("**Not found again.**", text)
+        self.assertIn("- `T>>#testB`, builds 171 and 172", text)
 
 
 if __name__ == "__main__":
