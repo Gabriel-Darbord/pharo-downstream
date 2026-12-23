@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .bisect import Bisection, page
 from .builds import Builds
 from .comparison import Comparison, default_folder
 from .mirrors import Mirrors
@@ -51,6 +52,16 @@ def parser():
     add_run_options(pull)
     pull.set_defaults(action=compare_pull_request)
 
+    search = commands.add_parser("bisect", help="find the first build that breaks a project",
+                                 description="Find the first build that breaks a project, by halves.")
+    search.add_argument("first", help="the number of a build where it works, such as `160` or `14-450`")
+    search.add_argument("last", help="the number of a later build where it does not")
+    search.add_argument("project", help="`Bloc`, `Bloc@badee14273`, or a project file")
+    search.add_argument("--test", metavar="TEXT", help="look only for the failures with this text in their name")
+    add_settings(search)
+    add_comparison_options(search)
+    search.set_defaults(action=search_build)
+
     single = commands.add_parser("run", help="run projects in one image, and compare nothing",
                                  description="Load projects in one image and run their tests. It shows whether the list still works.")
     single.add_argument("image", help=IMAGE)
@@ -66,12 +77,20 @@ def parser():
 def add_choice(command):
     command.add_argument("projects", nargs="*", metavar="project",
                          help="`Bloc`, `Bloc@badee14273`, or a project file. All of the list when there is none")
+    add_settings(command)
+
+
+def add_settings(command):
     command.add_argument("--jobs", type=int, default=2, help="images that run at the same time (default: %(default)s)")
     command.add_argument("--out", type=Path, metavar="FOLDER", help="where the results go (default: downstream-reports/…)")
 
 
 def add_run_options(command):
     add_choice(command)
+    add_comparison_options(command)
+
+
+def add_comparison_options(command):
     command.add_argument("--repeat", type=int, default=5, metavar="N",
                          help="runs on each side of a project with something new (default: %(default)s)")
     command.add_argument("--confirm", action="store_true",
@@ -106,6 +125,33 @@ def run_comparison(options, without, with_change):
     print(page.read_text(encoding="utf-8").split("\n## All projects")[0].strip())
     print(f"\nreport: {os.path.relpath(page)}")
     return 1 if any(r.get("new") for r in results) else 0
+
+
+def search_build(options):
+    builds = Builds(Store(options.home), options.pharo)
+    (series, first), (other, last) = (builds.number(name) for name in (options.first, options.last))
+    if series != other:
+        raise Problem("both builds must be of one version of Pharo")
+    numbers = builds.between(first, last, series)
+    if len(numbers) < 2:
+        raise Problem(f"Pharo {series} has no two builds from {first} to {last}")
+    folder = (options.out or Path("downstream-reports") / f"bisect-{Path(options.project).stem}-{series}-{first}-{last}").resolve()
+    runner = make_runner(options, series)
+    [(project, commit)] = choose([options.project])
+
+    def compare(good, bad, out):
+        comparison = Comparison(runner, builds.build(good, series), builds.build(bad, series), out, repeat=options.repeat,
+                                confirm=options.confirm, jobs=options.jobs, log=log)
+        out.mkdir(parents=True, exist_ok=True)
+        results = comparison.run(comparison.open([(project, commit)], refresh=out.name == "ends"))
+        write_report(out, comparison, results)
+        return results[0]
+
+    found = Bisection(runner, builds, numbers, series, project, folder, compare, log).run(options.test)
+    text = page(project, numbers, series, found)
+    (folder / "report.md").write_text(text, encoding="utf-8")
+    print(text)
+    return 1 if found else 0
 
 
 def run_in_one_image(options):

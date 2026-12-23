@@ -14,11 +14,13 @@ Class {
 
 { #category : 'running' }
 PlantedBackgroundErrorTest class >> startFlushing [
+	"In the usual environment, so that SUnit does not know the process and does not wait for it."
 
-	| process |
-	process := [ PlantedLogger new flush ] newProcess.
-	process name: 'planted flush'.
-	DefaultExecutionEnvironment beActiveDuring: [ process resume ]
+	DefaultExecutionEnvironment beActiveDuring: [
+			| process |
+			process := [ PlantedLogger new flush ] newProcess.
+			process name: 'planted flush'.
+			process resume ]
 ]
 
 { #category : 'running' }

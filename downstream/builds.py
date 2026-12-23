@@ -13,6 +13,7 @@ from .store import Problem, digest_of_files
 FILES = "https://files.pharo.org"
 JENKINS = "https://ci.inria.fr/pharo-ci-jenkins2/job/Test%20pending%20pull%20request%20and%20branch%20Pipeline/job"
 BUILD_FILE = re.compile(r'href="(Pharo[\d.]+-SNAPSHOT\.build\.(\d+)\.sha\.([0-9a-f]+)\.arch\.64bit\.zip)"')
+BUILD_NAME = re.compile(r"(?:(\d\d)(?:\.0)?-)?(\d{1,4}|latest)")
 LISTING_AGE = 6 * 3600
 
 
@@ -58,13 +59,20 @@ class Builds:
     def between(self, first, last, series=None):
         return [n for n in self.listing(series) if first <= n <= last]
 
+    def number(self, name):
+        """Answer the version of Pharo and the number for `170`, `14-464` or `13-latest`."""
+        build = BUILD_NAME.fullmatch(str(name))
+        if not build:
+            raise Problem(f"{name} is not the number of a build")
+        series = build[1] or self.series
+        return series, max(self.listing(series)) if build[2] == "latest" else int(build[2])
+
     def resolve(self, name):
         """Answer the image for a build (`170`, `14-464`, `13-latest`), a `.image`, a `.zip`, or an address."""
         name = str(name)
-        build = re.fullmatch(r"(?:(\d\d)(?:\.0)?-)?(\d{1,4}|latest)", name)
-        if build:
-            series = build[1] or self.series
-            return self.build(max(self.listing(series)) if build[2] == "latest" else int(build[2]), series)
+        if BUILD_NAME.fullmatch(name):
+            series, number = self.number(name)
+            return self.build(number, series)
         if re.match(r"https?://", name):
             return self.from_zip(download(self.store, name, self.store.folder("downloads") / Path(name).name), name)
         path = Path(name).expanduser()
