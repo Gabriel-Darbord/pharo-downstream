@@ -1,0 +1,175 @@
+"""The command line."""
+
+import argparse
+import os
+import signal
+import sys
+import threading
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .builds import Builds
+from .comparison import Comparison, default_folder
+from .mirrors import Mirrors
+from .projects import choose
+from .report import write_report
+from .runner import COMPLETED, TEST_LIMIT, Runner
+from .sandbox import make_sandbox
+from .store import Problem, Store, write_json
+
+DESCRIPTION = "Which public Pharo projects does a change to Pharo break?"
+IMAGE = "a build number (`171`, `14-465`), a .image, a .zip, or an address"
+
+
+def main(arguments=None):
+    options = parser().parse_args(arguments)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        return options.action(options)
+    except Problem as problem:
+        print(f"downstream: {problem}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nstopped. Give the same command to go on", file=sys.stderr)
+        return 130
+
+
+def parser():
+    top = argparse.ArgumentParser(prog="downstream", description=DESCRIPTION)
+    commands = top.add_subparsers(required=True, metavar="command")
+
+    compare = commands.add_parser("compare", help="compare two images", description="Compare two images.")
+    compare.add_argument("without", help=f"the image without the change: {IMAGE}")
+    compare.add_argument("with_", metavar="with", help="the image with the change")
+    add_run_options(compare)
+    compare.set_defaults(action=compare_images)
+
+    pull = commands.add_parser("pr", help="compare without and with a pull request of Pharo")
+    pull.add_argument("number", type=int)
+    add_run_options(pull)
+    pull.set_defaults(action=compare_pull_request)
+
+    single = commands.add_parser("run", help="run projects in one image, and compare nothing",
+                                 description="Load projects in one image and run their tests. It shows whether the list still works.")
+    single.add_argument("image", help=IMAGE)
+    add_choice(single)
+    add_image_options(single)
+    single.set_defaults(action=run_in_one_image)
+
+    listing = commands.add_parser("projects", help="list the projects")
+    listing.set_defaults(action=list_projects)
+    return top
+
+
+def add_choice(command):
+    command.add_argument("projects", nargs="*", metavar="project",
+                         help="`Bloc`, `Bloc@badee14273`, or a project file. All of the list when there is none")
+    command.add_argument("--jobs", type=int, default=2, help="images that run at the same time (default: %(default)s)")
+    command.add_argument("--out", type=Path, metavar="FOLDER", help="where the results go (default: downstream-reports/…)")
+
+
+def add_run_options(command):
+    add_choice(command)
+    command.add_argument("--repeat", type=int, default=5, metavar="N",
+                         help="runs on each side of a project with something new (default: %(default)s)")
+    command.add_argument("--confirm", action="store_true",
+                         help="put old code back to confirm a cause, and run each script in stock images. Takes longer")
+    add_image_options(command)
+
+
+def add_image_options(command):
+    command.add_argument("--pharo", default="15", metavar="VERSION", help="the version that a bare build number means (default: %(default)s)")
+    command.add_argument("--vm", help="the folder of another VM, for both sides")
+    command.add_argument("--sandbox", choices=("auto", "container", "native"), default="auto",
+                         help="`native` runs the code of the projects on this machine with all your rights")
+    command.add_argument("--memory", default="4g", help="what one container may use (default: %(default)s)")
+    command.add_argument("--test-limit", type=int, default=TEST_LIMIT, metavar="SECONDS", help="time for one test (default: %(default)s)")
+    command.add_argument("--home", help="where downloads are kept (default: ~/.cache/pharo-downstream, or DOWNSTREAM_HOME)")
+
+
+def compare_images(options):
+    builds = Builds(Store(options.home), options.pharo)
+    return run_comparison(options, builds.resolve(options.without), builds.resolve(options.with_))
+
+
+def compare_pull_request(options):
+    builds = Builds(Store(options.home), options.pharo)
+    return run_comparison(options, *builds.pull_request(options.number))
+
+
+def run_comparison(options, without, with_change):
+    comparison, projects = make_comparison(options, without, with_change)
+    results = comparison.run(projects)
+    page = write_report(comparison.folder, comparison, results)
+    print(page.read_text(encoding="utf-8").split("\n## All projects")[0].strip())
+    print(f"\nreport: {os.path.relpath(page)}")
+    return 1 if any(r.get("new") for r in results) else 0
+
+
+def run_in_one_image(options):
+    image = Builds(Store(options.home), options.pharo).resolve(options.image)
+    runner = make_runner(options, image.series)
+    folder = options.out or Path("downstream-reports") / f"run-{image.key}"
+    bad = 0
+
+    def run(choice):
+        project, commit = choice
+        try:
+            project.lock(runner.mirrors, commit, refresh=True)
+            with runner.store.work_folder() as work:
+                record, _ = runner.run(image, project, work)
+        except Problem as problem:
+            log(f"{project.name}: {problem}")
+            return False
+        write_json(folder / f"{project.name}.json", record)
+        numbers = Counter(test["result"] for test in record["tests"].values())
+        said = ", ".join(f"{n} {result}" for result, n in numbers.most_common()) or record.get("error", {}).get("text", "")[:300]
+        log(f"{project.name}: {record['outcome']}, {said} ({record['seconds']:.0f} s)")
+        return record["outcome"] == COMPLETED
+
+    with ThreadPoolExecutor(max(1, options.jobs)) as pool:
+        try:
+            bad = sum(not good for good in pool.map(run, choose(options.projects)))
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            runner.sandbox.stop_all()
+            raise
+    return 1 if bad else 0
+
+
+def make_comparison(options, without, with_change, folder=None, **settings):
+    if options.repeat < 2:
+        raise Problem("--repeat must be 2 or more: one run cannot tell a new failure from a random one")
+    runner = make_runner(options, max(without.series, with_change.series))
+    chosen = choose(options.projects)
+    folder = folder or options.out or Path("downstream-reports") / default_folder(without, with_change)
+    folder.mkdir(parents=True, exist_ok=True)
+    comparison = Comparison(runner, without, with_change, folder.resolve(), repeat=options.repeat,
+                            confirm=options.confirm, jobs=options.jobs, log=log, **settings)
+    return comparison, comparison.open(chosen)
+
+
+def make_runner(options, series):
+    store = Store(options.home)
+    sandbox = make_sandbox(store, series, options.sandbox, vm=options.vm, slots=max(1, options.jobs), memory=options.memory)
+    sandbox.sweep()
+    if sandbox.kind != "container":
+        log("no container: the code of the projects runs on this machine with all your rights")
+    return Runner(store, sandbox, Mirrors(store), test_limit=options.test_limit, log=log)
+
+
+def list_projects(options):
+    for project, _ in choose([]):
+        versions = ", ".join(map(str, project.pharo)) or "all"
+        print(f"{project.name:28} {project.kind:22} Pharo {versions:12} {project.web}")
+    return 0
+
+
+PRINTING = threading.Lock()
+
+
+def log(text):
+    with PRINTING:
+        print(f"{time.strftime('%H:%M:%S')} {text}", file=sys.stderr, flush=True)
