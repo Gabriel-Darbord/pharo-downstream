@@ -1,0 +1,349 @@
+"
+I load one project in this image and run its tests, as a request tells me. I write what happens to a journal. I never decide what a result means: the program that compares two images does.
+
+The request is a JSON file. See `docs/protocol.md` for its keys and for the events of the journal.
+
+A project that Pharo itself contains, such as Spec, stays at the version of the image, because that version is a part of what is compared. For any other conflict the version that is asked for wins.
+
+```smalltalk
+DsRun runFile: '/run/request.json'
+```
+"
+Class {
+	#name : 'DsRun',
+	#superclass : 'Object',
+	#instVars : [
+		'request',
+		'journal',
+		'stockUndeclared',
+		'stockPackages',
+		'stockProjects',
+		'stockRepositories'
+	],
+	#category : 'Downstream-Runner',
+	#package : 'Downstream-Runner'
+}
+
+{ #category : 'accessing' }
+DsRun class >> registeredProjects [
+	"The projects that Metacello knows, so the ones that Pharo contains in an image that loaded nothing."
+
+	^ MetacelloProjectRegistration registry registrations
+]
+
+{ #category : 'instance creation' }
+DsRun class >> request: aDictionary journal: aJournal [
+
+	^ self new
+		  request: aDictionary;
+		  journal: aJournal;
+		  yourself
+]
+
+{ #category : 'running' }
+DsRun class >> runFile: aString [
+	"The whole life of an image that was started for one run. The image quits at the end, and saves itself first when the request says so."
+
+	| request handler |
+	request := STONJSON fromString: aString asFileReference contents.
+	(File named: (request at: 'journal')) writeStreamDo: [ :binary |
+			| journal |
+			journal := DsJournal on: (ZnCharacterWriteStream on: binary encoding: 'utf8').
+			handler := DsErrorHandler journal: journal.
+			handler install.
+			(self request: request journal: journal) run.
+			handler uninstall ].
+	Smalltalk snapshot: (request at: 'save' ifAbsent: [ false ]) andQuit: true
+]
+
+{ #category : 'testing' }
+DsRun >> chosenOf: tests names: names [
+
+	| only skip |
+	only := (self requestAt: 'only') ifNotNil: [ :list | list asSet ].
+	skip := ((self requestAt: 'skip') ifNil: [ #(  ) ]) asSet.
+	^ tests select: [ :each |
+			  | name |
+			  name := names at: each.
+			  (only isNil or: [ only includes: name ]) and: [ (skip includes: name) not ] ]
+]
+
+{ #category : 'private' }
+DsRun >> commits [
+	"The commit of each repository that the load brought."
+
+	^ (IceRepository registry reject: [ :each | stockRepositories includes: each ])
+		  collect: [ :each |
+				  OrderedDictionary new
+					  at: 'name' put: each name asString;
+					  at: 'url' put: ([ each origin url asString ]
+							   on: Error
+							   do: [ '' ]);
+					  at: 'commit' put: ([ each headCommit id asString ]
+							   on: Error
+							   do: [ '' ]);
+					  yourself ]
+		  as: Array
+]
+
+{ #category : 'accessing' }
+DsRun >> journal: aJournal [
+
+	journal := aJournal
+]
+
+{ #category : 'loading' }
+DsRun >> load: aDictionary [
+
+	| start placer |
+	journal phase: 'load'.
+	start := Time millisecondClockValue.
+	placer := DsFilePlacer journal: journal files: (aDictionary at: 'files' ifAbsent: [ #(  ) ]).
+	[ placer during: [ self metacelloFor: aDictionary ] ]
+		on: Warning , Deprecation
+		do: [ :ex | self warned: ex ].
+	journal event: 'loaded' with: {
+			('ms' -> (Time millisecondsSince: start)).
+			('commits' -> self commits).
+			('undeclared' -> self newUndeclared) }
+]
+
+{ #category : 'loading' }
+DsRun >> metacelloFor: aDictionary [
+
+	| metacello groups |
+	metacello := Metacello new
+		             baseline: (aDictionary at: 'baseline');
+		             repository: (aDictionary at: 'repository');
+		             onConflict: [ :ex :loaded :incoming | self resolve: ex loaded: loaded incoming: incoming ];
+		             onUpgrade: [ :ex :loaded :incoming | self resolve: ex loaded: loaded incoming: incoming ];
+		             onDowngrade: [ :ex :loaded :incoming | self resolve: ex loaded: loaded incoming: incoming ];
+		             yourself.
+	groups := aDictionary at: 'groups' ifAbsent: [ #(  ) ].
+	groups ifEmpty: [ metacello load ] ifNotEmpty: [ metacello load: groups asArray ]
+]
+
+{ #category : 'testing' }
+DsRun >> namesOf: tests [
+	"Two tests can print the same, such as a test with parameters. The second gets a number."
+
+	| names seen |
+	names := IdentityDictionary new.
+	seen := Bag new.
+	tests do: [ :each |
+			| name count |
+			name := each printString.
+			seen add: name.
+			count := seen occurrencesOf: name.
+			names at: each put: (count = 1
+					 ifTrue: [ name ]
+					 ifFalse: [ name , ' ' , count printString ]) ].
+	^ names
+]
+
+{ #category : 'private' }
+DsRun >> newMethods [
+
+	^ self newPackages flatCollect: [ :each | each methods ]
+]
+
+{ #category : 'private' }
+DsRun >> newPackages [
+
+	^ self packages reject: [ :each | stockPackages includes: each ]
+]
+
+{ #category : 'private' }
+DsRun >> newUndeclared [
+	"A name that nothing defines any more, with the methods that use it."
+
+	^ (self undeclared reject: [ :each | stockUndeclared includes: each key ])
+		  collect: [ :each |
+				  OrderedDictionary new
+					  at: 'name' put: each key asString;
+					  at: 'users' put: (self usersOf: each);
+					  yourself ]
+		  as: Array
+]
+
+{ #category : 'private' }
+DsRun >> packages [
+
+	^ self class packageOrganizer packages
+]
+
+{ #category : 'private' }
+DsRun >> rememberStock [
+	"What the image has before the project comes is not the project's."
+
+	stockPackages := self packages asIdentitySet.
+	stockProjects := self class registeredProjects collect: [ :each | each projectName ] as: Set.
+	stockRepositories := IceRepository registry asIdentitySet.
+	stockUndeclared := self undeclared collect: [ :each | each key ] as: Set
+]
+
+{ #category : 'accessing' }
+DsRun >> request: aDictionary [
+
+	request := aDictionary
+]
+
+{ #category : 'private' }
+DsRun >> requestAt: aString [
+
+	^ request at: aString ifAbsent: [ nil ]
+]
+
+{ #category : 'loading' }
+DsRun >> resolve: anException loaded: aRegistration incoming: anotherRegistration [
+	"What Pharo contains stays: its version belongs to the image, and the images are what is compared."
+
+	| name isStock |
+	name := aRegistration projectName.
+	isStock := stockProjects includes: name.
+	journal event: 'conflict' with: {
+			('project' -> name).
+			('kept' -> (isStock
+				  ifTrue: [ 'image' ]
+				  ifFalse: [ 'incoming' ])) }.
+	^ isStock
+		  ifTrue: [ anException useLoadedVersion ]
+		  ifFalse: [ anException useIncomingVersion ]
+]
+
+{ #category : 'running' }
+DsRun >> run [
+
+	self start.
+	(self requestAt: 'probes') ifNotNil: [ :probes | (DsProbe journal: journal) applyAll: probes ].
+	(self requestAt: 'load') ifNotNil: [ :spec | self load: spec ].
+	self settle.
+	self writeInventory.
+	(self requestAt: 'packages') ifNotNil: [ :patterns | self runTestsOf: patterns ].
+	self settle.
+	journal event: 'finished'
+]
+
+{ #category : 'testing' }
+DsRun >> runTestsOf: patterns [
+
+	| tests names |
+	(self requestAt: 'timeLimit') ifNotNil: [ :seconds | TestCase defaultTimeLimitSecs: seconds ].
+	tests := self testsOf: (self testPackagesOf: patterns).
+	names := self namesOf: tests.
+	tests := self chosenOf: tests names: names.
+	journal event: 'tests' with: { ('count' -> tests size) }.
+	self spyDuring: [ (DsSuite new addTests: tests) run: ((DsTestResult journal: journal) names: names) ]
+]
+
+{ #category : 'running' }
+DsRun >> settle [
+	"A process that the load or a test has started gets the time to fail."
+
+	journal phase: 'settle'.
+	(Delay forSeconds: ((self requestAt: 'settle') ifNil: [ 3 ])) wait
+]
+
+{ #category : 'private' }
+DsRun >> spies [
+	"A primitive is left alone: the VM looks for it by its number."
+
+	| methods |
+	methods := ((self requestAt: 'spies') ifNil: [ #(  ) ]) collect: [ :each |
+			           (DsProbe classNamed: (each at: 'class')) ifNotNil: [ :class |
+				           class compiledMethodAt: (each at: 'selector') asSymbol ifAbsent: [ nil ] ] ].
+	^ (methods reject: [ :each | each isNil or: [ each isPrimitive ] ]) asArray collect: [ :each | DsSpy on: each ]
+]
+
+{ #category : 'testing' }
+DsRun >> spyDuring: aBlock [
+	"Tell which of the methods that the change touches the tests go through."
+
+	| spies |
+	spies := self spies.
+	spies do: [ :each | each dsInstall ].
+	aBlock ensure: [ spies do: [ :each | each dsRemove ] ].
+	spies ifNotEmpty: [
+		journal event: 'hits' with: { ('methods' -> (spies select: [ :each | each dsWasHit ] thenCollect: [ :each | each dsName ])) } ]
+]
+
+{ #category : 'running' }
+DsRun >> start [
+
+	self rememberStock.
+	journal event: 'started' with: {
+			('pharo' -> SystemVersion current asString).
+			('vm' -> Smalltalk vm version asString) }
+]
+
+{ #category : 'testing' }
+DsRun >> testPackagesOf: patterns [
+	"A pattern that matches nothing is written down: a package that no longer loads would pass unseen."
+
+	^ (patterns flatCollect: [ :pattern |
+			   | found |
+			   found := self packages select: [ :each | pattern match: each name asString ].
+			   found ifEmpty: [ journal event: 'missing-package' with: { ('package' -> pattern) } ].
+			   found ]) asSet
+]
+
+{ #category : 'testing' }
+DsRun >> testsIn: aTest [
+
+	^ (aTest isKindOf: TestSuite)
+		  ifTrue: [ aTest tests flatCollect: [ :each | self testsIn: each ] ]
+		  ifFalse: [ { aTest } ]
+]
+
+{ #category : 'testing' }
+DsRun >> testsOf: aCollection [
+
+	| classes |
+	classes := (aCollection flatCollect: [ :each | each definedClasses ]) asArray select: [ :each |
+		           each isTestCase and: [ each isAbstract not ] ].
+	^ (classes sort: [ :a :b | a name < b name ]) flatCollect: [ :each | self testsOfClass: each ]
+]
+
+{ #category : 'testing' }
+DsRun >> testsOfClass: aClass [
+	"To build a suite runs code of the project."
+
+	^ [ self testsIn: aClass buildSuite ]
+		  on: Error
+		  do: [ :e |
+				  journal event: 'suite-error' with: { ('test' -> aClass name asString) } exception: e.
+				  #(  ) ]
+]
+
+{ #category : 'private' }
+DsRun >> undeclared [
+
+	^ Undeclared associations
+]
+
+{ #category : 'private' }
+DsRun >> usersOf: aVariable [
+
+	| users |
+	users := self newMethods select: [ :each | each hasLiteral: aVariable ].
+	^ (users collect: [ :each | each methodClass name asString , '>>' , each selector asString ] as: Array) sort
+]
+
+{ #category : 'loading' }
+DsRun >> warned: anException [
+	"A load without anybody to answer goes on after a warning, as `metacello install` does."
+
+	(anException isKindOf: Deprecation) ifTrue: [ ^ anException resume ].
+	journal event: 'warning' with: #(  ) exception: anException.
+	anException resume
+]
+
+{ #category : 'running' }
+DsRun >> writeInventory [
+
+	(self requestAt: 'inventory') ifNotNil: [ :path |
+			path asFileReference writeStreamDo: [ :s |
+					(DsCatalogue on: s)
+						packages: self newPackages;
+						write ] ]
+]

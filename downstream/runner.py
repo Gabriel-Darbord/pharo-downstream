@@ -1,0 +1,245 @@
+"""One run: load one project in a new copy of an image, run its tests, and say what happened.
+
+The image writes a journal and flushes every line. This side reads it while the image runs, ends an image that
+hangs, and starts another one for the tests that are left. See docs/protocol.md.
+"""
+
+import hashlib
+import shutil
+import subprocess
+import time
+from dataclasses import replace
+
+from .fetch import download
+from .sandbox import PACKED, crash_summary
+from .store import REPOSITORY, Problem, digest_of_files, read_json_lines, write_json
+
+LOAD_LIMIT = 900
+TEST_LIMIT = 30
+GRACE = 45
+RESTARTS = 5
+MISSING_LIMIT = 80
+
+# How a run ended. Every one but `completed` is a result of its own.
+COMPLETED = "completed"
+LOAD_ERROR = "load-error"
+LOAD_DEBUGGER = "load-debugger"
+LOAD_HANG = "load-hang"
+LOAD_CRASH = "load-crash"
+LOAD_EXIT = "load-exit"
+EXITED = "exited"
+STOPPED = "stopped"
+TOO_MANY = "too-many-restarts"
+
+
+class Runner:
+    def __init__(self, store, sandbox, mirrors, test_limit=TEST_LIMIT, load_limit=LOAD_LIMIT, log=print):
+        self.store = store
+        self.sandbox = sandbox
+        self.mirrors = mirrors
+        self.test_limit = test_limit
+        self.load_limit = load_limit
+        self.log = log
+
+    # Images
+
+    def prepare(self, image):
+        """Answer a copy of the image that holds the runner, with the catalogue of the image beside it."""
+        key = f"{image.key}-{digest_of_files(REPOSITORY / 'src')}-{self.sandbox.system}"
+        folder = self.store.folder("prepared") / key
+        with self.store.lock(f"prepare-{key}"):
+            if not folder.exists():
+                self.log(f"preparing {image.label}")
+                with self.store.work_folder() as work, self.store.new_folder(folder) as building:
+                    catalogue = self.sandbox.path(work, "catalogue.jsonl")
+                    code = (f"Metacello new baseline: 'Downstream'; repository: 'tonel://{self.sandbox.runner}'; "
+                            "load: #('Core'). (Smalltalk classNamed: 'DsCatalogue') writeFile: "
+                            f"'{catalogue}'. Smalltalk snapshot: true andQuit: true")
+                    self.evaluate(image, work, code, 600)
+                    if not (work / "catalogue.jsonl").exists():
+                        raise Problem(f"the runner does not load in {image.label}: {tail(work / 'output.txt')}")
+                    for name in (PACKED, "catalogue.jsonl"):
+                        shutil.move(work / name, building / name)
+        return replace(image, folder=folder, file=image.file_name)
+
+    def evaluate(self, image, work, code, limit):
+        with open(work / "output.txt", "wb") as output:
+            started = self.sandbox.start(image, work, ["eval", code], output, keep=PACKED)
+            try:
+                started.process.wait(limit)
+            except subprocess.TimeoutExpired:
+                self.sandbox.stop(started)
+            return self.sandbox.finish(started)
+
+    # Runs
+
+    def new_record(self, image, project):
+        return {"project": project.name, "commit": project.commit, "image": image.as_json(), "outcome": COMPLETED,
+                "sandbox": self.sandbox.kind, "load": {}, "tests": {}, "background": [], "warnings": [], "conflicts": [],
+                "probeErrors": [], "missingPackages": [], "hits": None, "restarts": 0, "seconds": 0}
+
+    def load(self, image, project, folder, probes=()):
+        """Load `project` in `image`. Answer the record, and the loaded image in `folder`, or None when it did not load."""
+        prepared = self.prepare(image)
+        for _ in range(MISSING_LIMIT):
+            record = self.new_record(image, project)
+            request = {"load": project.load_request(), "settle": project.settle, "probes": list(probes), "save": True}
+            outcome, _, missing = self.start(prepared, project, record, request, folder)
+            if not missing:
+                break
+            for host, owner, name in missing:
+                self.log(f"{project.name}: fetching {owner}/{name}")
+                self.mirrors.ensure(host, owner, name)
+        else:
+            raise Problem(f"{project.name} asks for more than {MISSING_LIMIT} repositories")
+        record["outcome"] = outcome
+        loaded = replace(prepared, folder=folder) if outcome == COMPLETED else None
+        return record, loaded
+
+    def test(self, loaded, project, record, only=None, spies=()):
+        """Run the tests of a loaded project. Add them to the record. A test that ends the image is not run again."""
+        skip = list(project.skip)
+        while True:
+            request = {"packages": project.tests, "settle": project.settle, "timeLimit": self.test_limit, "skip": skip,
+                       "spies": list(spies)}
+            if only is not None:
+                request["only"] = list(only)
+            outcome, ended_by, _ = self.start(loaded, project, record, request)
+            if ended_by is None or record["restarts"] == RESTARTS:
+                record["outcome"] = TOO_MANY if ended_by else outcome
+                return record
+            skip = [*project.skip, *record["tests"]]
+            record["restarts"] += 1
+
+    def run(self, image, project, folder, probes=(), **options):
+        record, loaded = self.load(image, project, folder, probes)
+        if loaded:
+            self.test(loaded, project, record, **options)
+        return record, loaded
+
+    def start(self, image, project, record, request, folder=None):
+        """Start the image once. Answer how it ended, the test that ended it, and the repositories that it misses."""
+        began = time.time()
+        with self.store.work_folder() as work:
+            request["journal"] = self.sandbox.path(work, "journal.jsonl")
+            if folder:
+                request["inventory"] = self.sandbox.path(work, "inventory.jsonl")
+                request["load"]["files"] = [self.file_for(work, f) for f in project.files]
+            write_json(work / "request.json", request)
+            with open(work / "output.txt", "wb") as output:
+                code = f"DsRun runFile: '{self.sandbox.path(work, 'request.json')}'"
+                started = self.sandbox.start(image, work, ["eval", code], output, keep=PACKED if folder else "",
+                                             display="display" in project.needs)
+                hang = self.watch(started, work / "journal.jsonl", self.load_limit if folder else self.test_limit + GRACE)
+                code, no_memory = self.sandbox.finish(started)
+            events = read_json_lines(work / "journal.jsonl")
+            end = {"hang": hang, "code": code, "memory": no_memory, "crash": crash_summary(work),
+                   "output": tail(work / "output.txt")}
+            missing = []
+            if folder and not any(e["event"] == "loaded" for e in events):
+                text = " ".join(e.get("text", "") for e in events if e["event"] in ("stopped", "warning"))
+                missing = self.mirrors.missing_in(text + end["output"])
+            outcome, ended_by = self.read(events, end, record)
+            if folder and outcome == COMPLETED:
+                for name in (PACKED, "inventory.jsonl"):
+                    shutil.move(work / name, folder / name)
+        record["seconds"] = round(record["seconds"] + time.time() - began, 1)
+        return outcome, ended_by, missing
+
+    def file_for(self, work, file):
+        """Put a file that the project would download into the folder of the run."""
+        name = hashlib.sha256(file["url"].encode()).hexdigest()[:12] + "-" + file["url"].rsplit("/", 1)[1]
+        kept = download(self.store, file["url"], self.store.folder("downloads") / "files" / name)
+        shutil.copy(kept, work / name)
+        return {"from": self.sandbox.path(work, name), "under": file["under"], "to": file["to"]}
+
+    def watch(self, started, journal, limit):
+        """Wait for the image. End it, and answer true, when it says nothing for longer than `limit` seconds."""
+        size, since = 0, time.time()
+        while started.process.poll() is None:
+            time.sleep(0.2)
+            now = journal.stat().st_size if journal.exists() else 0
+            if now != size:
+                size, since = now, time.time()
+            if time.time() - since > limit:
+                self.sandbox.stop(started)
+                return True
+        return False
+
+    def read(self, events, end, record):
+        """Add the events of one image to the record. Answer how it ended, and the test that ended it, if one did."""
+        running = None
+        finished = stopped = None
+        loading = not record["load"]
+        for event in events:
+            kind = event.pop("event")
+            if kind == "started":
+                record["vm"], record["pharo"] = event["vm"], event["pharo"]
+            elif kind == "loaded":
+                record["load"] = event
+            elif kind == "start":
+                running = event["test"]
+            elif kind == "end":
+                running = None
+                record["tests"][event.pop("test")] = event
+            elif kind == "suite-error":
+                record["tests"][event.pop("test") + " (suite)"] = {**event, "result": "error"}
+            elif kind == "stopped":
+                stopped = event
+            elif kind == "finished":
+                finished = True
+            elif kind == "hits":
+                record["hits"] = event["methods"]
+            elif kind == "tests":
+                record.setdefault("count", event["count"])
+            elif kind in LISTS:
+                record[LISTS[kind]].append(event)
+        if finished and (end["code"] == 0 or not loading):
+            return COMPLETED, None
+        if running and not stopped:
+            result = "hang" if end["hang"] else "crash" if crashed(end) else "exit"
+            record["tests"][running] = {"result": result, "class": "", "text": reason(end), "stack": frames(end)}
+            return COMPLETED, running
+        return self.ended(end, stopped, loading, record), None
+
+    def ended(self, end, stopped, loading, record):
+        """Name a run that ended outside a test."""
+        if stopped:
+            record["error"] = stopped
+            if not loading:
+                return STOPPED
+            return LOAD_DEBUGGER if stopped["class"] in ("Halt", "HaltOnce", "Break") else LOAD_ERROR
+        record["error"] = {"class": "", "text": reason(end), "stack": frames(end)}
+        if end["hang"]:
+            return LOAD_HANG if loading else "hang"
+        if crashed(end):
+            return LOAD_CRASH if loading else "crash"
+        return LOAD_EXIT if loading else EXITED
+
+
+LISTS = {"background": "background", "warning": "warnings", "conflict": "conflicts", "probe-error": "probeErrors",
+         "missing-package": "missingPackages"}
+
+
+def crashed(end):
+    return bool(end["crash"] or end["memory"] or end["code"] >= 128 or end["code"] < 0)
+
+
+def reason(end):
+    if end["hang"]:
+        return "nothing happened any more"
+    if end["memory"]:
+        return "the image used all the memory that it may use"
+    if end["crash"]:
+        return end["crash"]["reason"]
+    return f"the image ended with code {end['code']}. {end['output'][-300:]}"
+
+
+def frames(end):
+    return [{"method": f, "receiver": "", "package": ""} for f in (end["crash"] or {}).get("frames", [])]
+
+
+def tail(path, size=4000):
+    if not path.exists():
+        return ""
+    return path.read_bytes()[-size:].decode("utf-8", "replace")
