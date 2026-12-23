@@ -47,12 +47,32 @@ class Store:
 
     @contextlib.contextmanager
     def work_folder(self):
-        """A folder for one run, deleted afterwards."""
+        """A folder for one run, deleted afterwards. It stays locked while it is in use."""
         path = Path(tempfile.mkdtemp(prefix="run-", dir=self.folder("work")))
+        handle = os.open(path, os.O_RDONLY)
         try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
             yield path
         finally:
             shutil.rmtree(path, ignore_errors=True)
+            os.close(handle)
+
+    def abandoned(self):
+        """Answer the folders of runs that were killed: nobody holds their lock."""
+        found = []
+        for path in self.folder("work").glob("run-*"):
+            try:
+                handle = os.open(path, os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                found.append(path)
+            except BlockingIOError:
+                pass
+            finally:
+                os.close(handle)
+        return found
 
 
 def digest_of_files(folder):

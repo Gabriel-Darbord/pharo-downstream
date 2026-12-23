@@ -8,7 +8,9 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
+import threading
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -34,26 +36,28 @@ def git_config(mirrors):
     return "\n".join([*lines, "[safe]", "\tdirectory = *", ""])
 
 
-@dataclass
+@dataclass(eq=False)
 class Started:
-    """A process that runs an image. `stop` ends it, `outcome` says how it ended."""
+    """A process that runs an image. `Sandbox.stop` ends it, and `Sandbox.finish` says how it ended."""
 
     process: subprocess.Popen
     name: str = ""
-    killed: bool = False
     extra: dict = field(default_factory=dict)
 
 
 class Sandbox:
-    """The common part. A subclass knows how to start an image, and where it sees a folder of this machine."""
+    """The common part. A subclass knows how to start an image, and where the image sees a folder of this machine."""
 
     kind = ""
     system = ""
 
-    def __init__(self, store, series, vm=None):
+    def __init__(self, store, series, vm=None, slots=1):
         self.store = store
         self.series = series
         self.vm = Path(vm).expanduser().resolve() if vm else self.fetch_vm()
+        self.running = set()
+        self.slots = threading.BoundedSemaphore(slots)
+        self.stopping = False
 
     def fetch_vm(self):
         """One VM for both images: the stable one of the newest Pharo that is compared."""
@@ -67,6 +71,42 @@ class Sandbox:
                         else unzip(archive, building)
         return folder
 
+    def sweep(self):
+        """Delete what a killed run left behind."""
+        for folder in self.store.abandoned():
+            self.sweep_run(folder)
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def sweep_run(self, folder):
+        pass
+
+    def start(self, *arguments, **options):
+        """Run a copy of an image as soon as one of the slots is free."""
+        self.slots.acquire()
+        try:
+            if self.stopping:
+                raise Problem("stopped")
+            started = self.launch(*arguments, **options)
+        except BaseException:
+            self.slots.release()
+            raise
+        self.running.add(started)
+        return started
+
+    def finish(self, started):
+        """Answer the exit code, and whether the memory limit ended the run. Free what the run used."""
+        try:
+            return self.close(started)
+        finally:
+            self.running.discard(started)
+            self.slots.release()
+
+    def stop_all(self):
+        """End what this sandbox started, and nothing else."""
+        self.stopping = True
+        for started in list(self.running):
+            self.stop(started)
+
     def executable(self):
         names = [p for p in self.vm.rglob("*") if p.is_file() and p.name in ("pharo", "Pharo")]
         names = [p for p in names if "MacOS" in p.parts or p.parent == self.vm] or names
@@ -79,10 +119,9 @@ class Container(Sandbox):
     kind = "container"
     system = "Linux-x86_64"
 
-    def __init__(self, store, series, vm=None, memory="4g", network=False):
-        super().__init__(store, series, vm)
+    def __init__(self, store, series, vm=None, slots=1, memory="4g"):
+        super().__init__(store, series, vm, slots)
         self.memory = memory
-        self.network = network
         self.image = self.build()
 
     @staticmethod
@@ -102,7 +141,7 @@ class Container(Sandbox):
                     raise Problem(f"the container does not build: {done.stderr[-800:]}")
         return name
 
-    def start(self, image, work, arguments, output, keep="", display=False):
+    def launch(self, image, work, arguments, output, keep="", display=False, network=False):
         """Run a copy of the image. `work` is the only folder that it can write to.
 
         `keep` names a file of `work` that gets the folder of the image at the end, as a tar archive. `display`
@@ -118,27 +157,36 @@ class Container(Sandbox):
                   + (f"tar cf /work/{keep} .; " if keep else "") + "exit $code; }")
         relative = self.executable().relative_to(self.vm)
         command = ["docker", "run", "--name", name, "--platform", "linux/amd64", "--init",
-                   "--network", "bridge" if self.network else "none", "--memory", self.memory, "--pids-limit", "1024",
+                   "--network", "bridge" if network else "none", "--memory", self.memory, "--pids-limit", "1024",
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                    "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp/home",
                    "-v", f"{image.folder}:/image:ro", "-v", f"{self.vm}:/vm:ro",
                    "-v", f"{self.store.folder('mirrors')}:/mirrors:ro", "-v", f"{REPOSITORY / 'src'}:/runner:ro",
                    "-v", f"{work}:/work", self.image, "bash", "-c", script, "run",
                    f"/vm/{relative}", "--headless", image.file_name, *arguments]
-        process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        return Started(process, name)
+        (work / "container").write_text(name)
+        process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   start_new_session=True)
+        return Started(process, name, {"work": work})
+
+    def sweep_run(self, folder):
+        """The image can write to this folder too, so only a name that this tool gives is believed."""
+        only_plain_files(folder)
+        for file in folder.glob("**/container"):
+            name = file.read_text(errors="replace")
+            if re.fullmatch(r"downstream-[0-9a-f]{12}", name):
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
     def stop(self, started):
-        started.killed = True
         subprocess.run(["docker", "kill", started.name], capture_output=True)
         started.process.wait()
 
-    def finish(self, started):
-        """Answer the exit code, and whether the memory limit ended the run. Delete the container."""
+    def close(self, started):
         code = started.process.wait()
         state = subprocess.run(["docker", "inspect", "-f", "{{.State.OOMKilled}}", started.name],
                                capture_output=True, text=True).stdout.strip()
         subprocess.run(["docker", "rm", "-f", started.name], capture_output=True)
+        only_plain_files(started.extra["work"])
         return code, state == "true"
 
     def path(self, work, name):
@@ -150,14 +198,14 @@ class Container(Sandbox):
 class Native(Sandbox):
     kind = "no container"
 
-    def __init__(self, store, series, vm=None, **_):
+    def __init__(self, store, series, vm=None, slots=1, **_):
         machine = {"AMD64": "x86_64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
         self.system = SYSTEMS.get((platform.system(), machine))
         if not self.system and not vm:
             raise Problem(f"there is no stable VM for {platform.system()} {machine}. Use a container, or give --vm")
-        super().__init__(store, series, vm)
+        super().__init__(store, series, vm, slots)
 
-    def start(self, image, work, arguments, output, keep="", display=False):
+    def launch(self, image, work, arguments, output, keep="", display=False, network=False):
         home = work / "home"
         home.mkdir(exist_ok=True)
         (home / ".gitconfig").write_text(git_config(self.store.folder("mirrors")))
@@ -169,15 +217,15 @@ class Native(Sandbox):
             shutil.copytree(image.folder, copy)
         environment = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": str(home)}
         process = subprocess.Popen([self.executable(), "--headless", image.file_name, *arguments], cwd=copy,
-                                   env=environment, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        return Started(process, extra={"copy": copy, "work": work, "keep": keep})
+                                   env=environment, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                   start_new_session=True)
+        return Started(process, "", {"copy": copy, "work": work, "keep": keep})
 
     def stop(self, started):
-        started.killed = True
         started.process.kill()
         started.process.wait()
 
-    def finish(self, started):
+    def close(self, started):
         code = started.process.wait()
         dump = started.extra["copy"] / "crash.dmp"
         if dump.exists():
@@ -206,6 +254,19 @@ def unzip(archive, folder):
                 path.symlink_to(target)
             elif mode and not entry.is_dir():
                 path.chmod(mode & 0o777)
+
+
+def only_plain_files(folder):
+    """Delete the links and the pipes of a folder that an image wrote to.
+
+    A link could name any file of this machine, and what the tool reads there would end in a report.
+    """
+    for root, folders, files in os.walk(folder):
+        for name in [*folders, *files]:
+            path = Path(root, name)
+            mode = path.lstat().st_mode
+            if not stat.S_ISDIR(mode) and not stat.S_ISREG(mode):
+                path.unlink()
 
 
 def make_sandbox(store, series, kind="auto", **options):

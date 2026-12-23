@@ -74,9 +74,14 @@ class Mirrors:
         return found
 
     def missing_in(self, text):
-        """Answer the repositories that a load asked for and did not find, from its error."""
+        """Answer the repositories that a load asked for and did not find, from its error.
+
+        The text comes from the code of a project, so only a plain name on a known host counts.
+        """
         found = []
         for host, owner, name in MISSING.findall(text):
+            if host not in HOSTS or owner.startswith(".") or name.startswith("."):
+                continue
             if (host, owner, name) not in found and not self.path(host, owner, name).exists():
                 found.append((host, owner, name))
         return found

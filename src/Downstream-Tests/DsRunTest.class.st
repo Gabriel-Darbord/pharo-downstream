@@ -65,6 +65,28 @@ DsRunTest >> testSampleIsNoTestOfItsPackage [
 ]
 
 { #category : 'tests' }
+DsRunTest >> testSpiedMethodIsWrittenWhenItRuns [
+
+	| run |
+	run := self runWith: { ('spies' -> { (Dictionary new
+			         at: 'class' put: 'DsSample';
+			         at: 'selector' put: 'expectedFailures';
+			         yourself) }) }.
+	run spyDuring: [ DsSample new expectedFailures ].
+	self assert: self eventNames asArray equals: #( 'hit' )
+]
+
+{ #category : 'tests' }
+DsRunTest >> testSpiesLeavePrimitivesAlone [
+
+	| run |
+	run := self runWith: #(  ).
+	self assert: (run canSpy: DsSample >> #testPass).
+	self assert: (run canSpy: Exception >> #signalContext).
+	self deny: (run canSpy: Object >> #basicAt:)
+]
+
+{ #category : 'tests' }
 DsRunTest >> testTwoTestsWithOneNameGetTwoNames [
 
 	| tests names |

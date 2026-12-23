@@ -57,6 +57,13 @@ DsRun class >> runFile: aString [
 ]
 
 { #category : 'testing' }
+DsRun >> canSpy: aCompiledMethod [
+	"A primitive is left alone: the VM looks for it by its number. A method that only answers an instance variable or a constant has a number too, but the VM needs it for nothing."
+
+	^ aCompiledMethod isPrimitive not or: [ aCompiledMethod isQuick ]
+]
+
+{ #category : 'testing' }
 DsRun >> chosenOf: tests names: names [
 
 	| only skip |
@@ -292,18 +299,12 @@ DsRun >> sorted: classes [
 
 { #category : 'testing' }
 DsRun >> spies [
-	"A primitive is left alone: the VM looks for it by its number."
 
 	| methods |
 	methods := ((self requestAt: 'spies') ifNil: [ #(  ) ]) collect: [ :each |
 			           (DsProbe classNamed: (each at: 'class')) ifNotNil: [ :class |
 				           class compiledMethodAt: (each at: 'selector') asSymbol ifAbsent: [ nil ] ] ].
-	^ (methods reject: [ :each | each isNil or: [ each isPrimitive ] ]) asArray collect: [ :each |
-		  | name |
-		  name := '{1}>>{2}' format: {
-				          each methodClass name.
-				          each selector }.
-		  DsSpy on: each do: [ journal event: 'hit' with: { ('method' -> name) } ] ]
+	^ ((methods reject: [ :each | each isNil ]) select: [ :each | self canSpy: each ]) asArray collect: [ :each | self spyOn: each ]
 ]
 
 { #category : 'testing' }
@@ -314,6 +315,19 @@ DsRun >> spyDuring: aBlock [
 	spies := self spies.
 	spies do: [ :each | each dsInstall ].
 	aBlock ensure: [ spies do: [ :each | each dsRemove ] ]
+]
+
+{ #category : 'testing' }
+DsRun >> spyOn: aCompiledMethod [
+	"The name is made before the spy is there, so that a hit does as little as it can."
+
+	| name |
+	name := '{1}>>{2}' format: {
+			        aCompiledMethod methodClass name.
+			        aCompiledMethod selector }.
+	^ DsSpy
+		  on: aCompiledMethod
+		  do: [ journal event: 'hit' with: { ('method' -> name) } ]
 ]
 
 { #category : 'running' }

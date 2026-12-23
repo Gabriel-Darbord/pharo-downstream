@@ -17,8 +17,14 @@ from .store import REPOSITORY, Problem, digest_of_files, read_json_lines, write_
 LOAD_LIMIT = 900
 TEST_LIMIT = 30
 GRACE = 45
+SCRIPT_LIMIT = 1200
 RESTARTS = 5
 MISSING_LIMIT = 80
+
+# A script of a report runs in a stock image, but takes the repositories from the mirrors. Metacello then asks a remote on
+# disk for something that only a remote on the network answers. This is the one thing that is added to the image.
+MIRRORED = """IceGitFileRemote compile: 'projectPath
+	^ ''/'' join: (((path pathString withoutSuffix: ''.git'') substrings: ''/'') last: 2)' classified: 'accessing'"""
 
 # How a run ended. Every one but `completed` is a result of its own.
 COMPLETED = "completed"
@@ -40,12 +46,13 @@ class Runner:
         self.test_limit = test_limit
         self.load_limit = load_limit
         self.log = log
+        self.version = digest_of_files(REPOSITORY / "src")
 
     # Images
 
     def prepare(self, image):
         """Answer a copy of the image that holds the runner, with the catalogue of the image beside it."""
-        key = f"{image.key}-{digest_of_files(REPOSITORY / 'src')}-{self.sandbox.system}"
+        key = f"{image.key}-{self.version}-{self.sandbox.system}"
         folder = self.store.folder("prepared") / key
         with self.store.lock(f"prepare-{key}"):
             if not folder.exists():
@@ -76,7 +83,7 @@ class Runner:
     def new_record(self, image, project):
         return {"project": project.name, "commit": project.commit, "image": image.as_json(), "outcome": COMPLETED,
                 "sandbox": self.sandbox.kind, "load": {}, "tests": {}, "background": [], "warnings": [], "conflicts": [],
-                "probeErrors": [], "missingPackages": [], "hits": None, "restarts": 0, "seconds": 0}
+                "probeErrors": [], "missingPackages": [], "hits": [], "restarts": 0, "seconds": 0}
 
     def load(self, image, project, folder, probes=()):
         """Load `project` in `image`. Answer the record, and the loaded image in `folder`, or None when it did not load."""
@@ -132,6 +139,8 @@ class Runner:
                                              display="display" in project.needs)
                 hang = self.watch(started, work / "journal.jsonl", self.load_limit if folder else self.test_limit + GRACE)
                 code, no_memory = self.sandbox.finish(started)
+            if self.sandbox.stopping:
+                raise Problem("stopped")
             events = read_json_lines(work / "journal.jsonl")
             end = {"hang": hang, "code": code, "memory": no_memory, "crash": crash_summary(work),
                    "output": tail(work / "output.txt")}
@@ -145,6 +154,38 @@ class Runner:
                     shutil.move(work / name, folder / name)
         record["seconds"] = round(record["seconds"] + time.time() - began, 1)
         return outcome, ended_by, missing
+
+    def run_script(self, image, project, path):
+        """Run a script of a report as a reader would. Answer the exit code; None when it hangs."""
+        with self.store.work_folder() as work:
+            file = self.sandbox.path(work, "script.st")
+            shutil.copy(path, work / "script.st")
+            (work / "mirrored.st").write_text(MIRRORED, encoding="utf-8")
+            files = [self.sandbox.path(work, "mirrored.st"), file]
+            try:
+                if "--save" in path.read_text(encoding="utf-8"):
+                    code = self.script_step(image, project, work, ["st", "--save", "--quit", *files], keep=PACKED)
+                    if code or not (work / PACKED).exists():
+                        return code or 1
+                    (work / "loaded").mkdir()
+                    shutil.move(work / PACKED, work / "loaded" / PACKED)
+                    image = replace(image, folder=work / "loaded", file=image.file_name)
+                return self.script_step(image, project, work, ["st", "--quit", *files])
+            finally:
+                shutil.copy(work / "output.txt", path.with_name(f"{path.stem}-{image.key}.txt"))
+
+    def script_step(self, image, project, work, arguments, keep=""):
+        with open(work / "output.txt", "ab") as output:
+            started = self.sandbox.start(image, work, arguments, output, keep=keep, display="display" in project.needs,
+                                         network=bool(project.files))
+            hang = False
+            try:
+                started.process.wait(SCRIPT_LIMIT)
+            except subprocess.TimeoutExpired:
+                self.sandbox.stop(started)
+                hang = True
+            code, _ = self.sandbox.finish(started)
+        return None if hang else code
 
     def file_for(self, work, file):
         """Put a file that the project would download into the folder of the run."""
@@ -174,7 +215,7 @@ class Runner:
         for event in events:
             kind = event.pop("event")
             if kind == "started":
-                record["vm"], record["pharo"] = event["vm"], event["pharo"]
+                record["vm"], record["pharo"] = version_line(event["vm"]), event["pharo"]
             elif kind == "loaded":
                 record["load"] = event
             elif kind == "start":
@@ -188,8 +229,8 @@ class Runner:
                 stopped = event
             elif kind == "finished":
                 finished = True
-            elif kind == "hits":
-                record["hits"] = event["methods"]
+            elif kind == "hit":
+                record["hits"].append(event["method"])
             elif kind == "tests":
                 record.setdefault("count", event["count"])
             elif kind in LISTS:
@@ -219,6 +260,11 @@ class Runner:
 
 LISTS = {"background": "background", "warning": "warnings", "conflict": "conflicts", "probe-error": "probeErrors",
          "missing-package": "missingPackages"}
+
+
+def version_line(text):
+    """The VM answers several lines. One of them has its version, its commit and its date."""
+    return next((line.strip() for line in text.splitlines() if "Commit:" in line), text.split("\n")[0])
 
 
 def crashed(end):

@@ -59,11 +59,12 @@ class Builds:
         return [n for n in self.listing(series) if first <= n <= last]
 
     def resolve(self, name):
-        """Answer the image for a build (`170`, `14-464`), a `.image`, a `.zip`, or an address."""
+        """Answer the image for a build (`170`, `14-464`, `13-latest`), a `.image`, a `.zip`, or an address."""
         name = str(name)
-        build = re.fullmatch(r"(?:(\d\d)(?:\.0)?-)?(\d{1,4})", name)
+        build = re.fullmatch(r"(?:(\d\d)(?:\.0)?-)?(\d{1,4}|latest)", name)
         if build:
-            return self.build(int(build[2]), build[1] or self.series)
+            series = build[1] or self.series
+            return self.build(max(self.listing(series)) if build[2] == "latest" else int(build[2]), series)
         if re.match(r"https?://", name):
             return self.from_zip(download(self.store, name, self.store.folder("downloads") / Path(name).name), name)
         path = Path(name).expanduser()
