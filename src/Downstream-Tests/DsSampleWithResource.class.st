@@ -8,6 +8,9 @@ I am tests that need a resource which does not start.
 Class {
 	#name : 'DsSampleWithResource',
 	#superclass : 'DsSample',
+	#classInstVars : [
+		'resources'
+	],
 	#category : 'Downstream-Tests',
 	#package : 'Downstream-Tests'
 }
@@ -15,5 +18,13 @@ Class {
 { #category : 'accessing' }
 DsSampleWithResource class >> resources [
 
-	^ { DsBrokenResource }
+	^ resources ifNil: [ { DsBrokenResource } ]
+]
+
+{ #category : 'accessing' }
+DsSampleWithResource class >> resources: classes during: aBlock [
+	"Need other resources than the broken one for a while."
+
+	resources := classes.
+	^ aBlock ensure: [ resources := nil ]
 ]

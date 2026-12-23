@@ -7,10 +7,10 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from .compare import AT_LOAD, BAD, GOOD, compare, different_commits, facts
+from .compare import AT_LOAD, BAD, GOOD, class_of, compare, different_commits, facts
 from .explain import CONFIRMED, GUESS, LIKELY, UNKNOWN, Cause, Explainer
 from .imagediff import Catalogue, change_between
-from .runner import COMPLETED, ONE_TEST_LIMIT, SCRIPT_LIMIT
+from .runner import COMPLETED, ONE_TEST_LIMIT, SCRIPT_LIMIT, SUITE
 from .script import needs_tests, write_script
 from .store import Problem, read_json, read_json_lines, write_json
 from .used import PharoSources, packages_of
@@ -20,6 +20,10 @@ MANY_SPIES = 3000
 MANY_PROBES = 3
 MANY_STEPS = 6
 KEPT = ("name", "kind", "without", "with", "error")
+
+
+class OldMirrors(Exception):
+    """A project loaded from mirrors that must be brought up to date first."""
 
 
 class Comparison:
@@ -34,6 +38,8 @@ class Comparison:
         self.jobs = jobs
         self.log = log
         self.catalogue_lock = threading.Lock()
+        self.refresh = False
+        self.old_mirrors = {}
 
     @property
     def settings(self):
@@ -49,11 +55,15 @@ class Comparison:
             raise Problem(f"{self.folder} holds another comparison. Give another folder with --out, or delete it")
         commits = dict(old["commits"]) if old else {}
         projects = []
+        self.refresh = refresh
+        if refresh:
+            mirrors = self.runner.mirrors
+            mirrors.renew(mirrors.old([project for project, _ in chosen if project.name not in commits]))
         for project, commit in chosen:
             known = commits.get(project.name)
             if commit and known and not known.startswith(commit):
                 raise Problem(f"{self.folder} holds {project.name} at {known[:10]}. Give another folder with --out")
-            project.lock(self.runner.mirrors, known or commit, refresh=refresh and not known)
+            project.lock(self.runner.mirrors, known or commit)
             commits[project.name] = project.commit
             projects.append(project)
         write_json(file, {"settings": self.settings, "commits": commits,
@@ -62,6 +72,17 @@ class Comparison:
 
     def run(self, projects):
         """Compare every project that has no result yet. Answer all the results, in the order of the projects."""
+        with self.runner.mirrors.steady():
+            self.run_all(projects)
+        if self.old_mirrors:
+            # Mirrors move only when no image loads, so these projects waited until the others were done.
+            self.runner.mirrors.renew(sorted(set().union(*self.old_mirrors.values())))
+            self.refresh = False
+            with self.runner.mirrors.steady():
+                self.run_all(projects)
+        return [read_json(self.result_file(p)) for p in projects if self.result_file(p).exists()]
+
+    def run_all(self, projects):
         for image in self.images:
             self.runner.prepare(image)
         todo = [p for p in projects if not self.result_file(p).exists()]
@@ -77,7 +98,6 @@ class Comparison:
             pool.shutdown()
             raise
         pool.shutdown()
-        return [read_json(self.result_file(p)) for p in projects if self.result_file(p).exists()]
 
     def result_file(self, project):
         return self.folder / "projects" / f"{project.name}.json"
@@ -92,6 +112,10 @@ class Comparison:
             try:
                 with self.store.work_folder() as work:
                     result.update(self.compare_in(project, work))
+            except OldMirrors as found:
+                self.old_mirrors[project.name] = found.args[0]
+                self.log(f"{project.name}: waits, because it needs {len(found.args[0])} mirrors older than a day")
+                return
             except Problem as problem:
                 if self.runner.sandbox.stopping:
                     raise
@@ -99,7 +123,6 @@ class Comparison:
         result["seconds"] = round(time.time() - began)
         write_json(self.result_file(project), result)
         self.log(f"{project.name}: {one_line(result)} ({result['seconds']} s)")
-        return result
 
     # The runs
 
@@ -108,6 +131,7 @@ class Comparison:
         first = self.together(lambda side: self.fresh(project, side, work), (0, 1))
         records = [[first[0][0]], [first[1][0]]]
         loaded = [first[0][1], first[1][1]]
+        self.check_mirrors(project, loaded)
         verdict = compare(*records)
         if verdict["new"] or verdict["repaired"]:
             self.log(f"{project.name}: {len(verdict['new'])} new, {len(verdict['repaired'])} repaired; repeating")
@@ -133,6 +157,15 @@ class Comparison:
                     raise
                 result["used"] = {"failed": str(problem)}
         return result
+
+    def check_mirrors(self, project, loaded):
+        """Stop when the project took a mirror that was not brought up to date, because nobody knew that it needs it.
+
+        A load that fails does not say what it needs. An old mirror can be the reason, so then all of them count.
+        """
+        old = self.runner.mirrors.old([project] if all(loaded) else None) if self.refresh else []
+        if old:
+            raise OldMirrors(old)
 
     def compare_used(self, project, work, records, loaded):
         """Load the change in the image that holds the project, and compare it with the new image that has both."""
@@ -170,11 +203,14 @@ class Comparison:
         with ThreadPoolExecutor(len(arguments)) as pool:
             return list(pool.map(run, arguments))
 
-    def fresh(self, project, side, work):
+    def fresh(self, project, side, work, tests=True):
         """Load the project in a new image and run its tests. Answer the record, and the loaded image or None."""
         folder = work / f"{'ab'[side]}-{uuid.uuid4().hex[:8]}"
         folder.mkdir()
-        return self.runner.run(self.images[side], project, folder)
+        if tests:
+            return self.runner.run(self.images[side], project, folder)
+        record, image = self.runner.load(self.images[side], project, folder)
+        return {**record, "loadOnly": True}, image
 
     def again(self, project, side, first, loaded):
         """Run the tests once more in the image that is loaded already."""
@@ -184,17 +220,17 @@ class Comparison:
         return self.runner.test(loaded, project, record)
 
     def repeat_runs(self, project, work, records, loaded):
-        """Run both sides again. One run loads the project anew, because a load can differ too."""
-        if all(loaded):
-            turns = [(side, turn == 1) for turn in range(1, self.repeat) for side in (0, 1)]
-        else:
-            turns = [(side, True) for _ in range(1, max(2, self.repeat // 2)) for side in (0, 1)]
+        """Run both sides again. One run loads the project anew, because a load can differ too.
+
+        When the project does not load on a side, only the loads can be compared. Every run is then a load without tests.
+        """
+        turns = [(side, turn == 1) for turn in range(1, self.repeat) for side in (0, 1)]
 
         def run(turn):
             side, anew = turn
-            if not anew:
+            if all(loaded) and not anew:
                 return self.again(project, side, records[side][0], loaded[side])
-            record, image = self.fresh(project, side, work)
+            record, image = self.fresh(project, side, work, tests=all(loaded))
             if image:
                 shutil.rmtree(image.folder, ignore_errors=True)
             return record
@@ -281,7 +317,7 @@ class Comparison:
         name = group.first["name"]
         if not all(loaded) or group.first["error"]["result"] == "missing":
             return "test", [name]
-        siblings = [t for t in records[1][0]["tests"] if t.split(">>")[0] == name.split(">>")[0]]
+        siblings = [t for t in records[1][0]["tests"] if class_of(t) == class_of(name)]
         for scope, only in (("test", [name]), ("class", siblings)):
             def fails(side, only=only):
                 record = self.runner.new_record(self.images[side], project)
@@ -357,9 +393,13 @@ class Comparison:
         groups[:] = [g for g in groups if g.findings] + explainer.group(left)
 
     def check_script(self, project, path, limit):
-        """Run the script in both stock images. It must pass in the first and fail in the second."""
-        codes = self.together(lambda image: self.runner.run_script(image, project, path, limit), self.images)
-        return {"without": codes[0], "with": codes[1], "shows": codes[0] == 0 and codes[1] != 0}
+        """Run the script in both stock images. It must pass in the first and fail in the second.
+
+        A script that cannot load the project says nothing about the failure: `loads` is then false.
+        """
+        (loaded_a, code_a), (loaded_b, code_b) = self.together(lambda image: self.runner.run_script(image, project, path, limit), self.images)
+        loads = loaded_a and loaded_b
+        return {"without": code_a, "with": code_b, "loads": loads, "shows": loads and code_a == 0 and code_b != 0}
 
 
 def load_time(errors):
@@ -376,7 +416,7 @@ def state_in(record, finding):
     """Answer the state of a finding in one more run, and its error. What is not listed in a finished run is good."""
     kind = finding["kind"]
     state, error = facts(record).get((kind, finding["name"]), (None, None))
-    if state is None and kind != "test" and record["load"]:
+    if state is None and record["load"] and (kind != "test" or finding["name"].endswith(SUITE)):
         state = GOOD
     return state, error
 
@@ -399,6 +439,7 @@ def one_line(result):
 
 
 def default_folder(image_a, image_b):
-    names = [f"{image.series}-{image.build}" if image.build else image.label for image in (image_a, image_b)]
+    """Name both images. Two files can have one name, so the name of a file has a part of its key too."""
+    names = [f"{image.series}-{image.build}" if image.build else f"{image.label}-{image.key[-8:]}" for image in (image_a, image_b)]
     return "--".join("".join(c if c.isalnum() or c in ".-" else "-" for c in name) for name in names)
 

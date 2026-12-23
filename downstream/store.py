@@ -35,6 +35,24 @@ class Store:
             yield
 
     @contextlib.contextmanager
+    def shared(self, name):
+        """Hold a lock that others can share. It waits for the one who holds it `alone`."""
+        with open(self.folder("locks") / name, "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH)
+            yield
+
+    @contextlib.contextmanager
+    def alone(self, name):
+        """Take a lock that nobody shares now, and do not wait for it. Answer whether it was free."""
+        with open(self.folder("locks") / name, "w") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                free = True
+            except BlockingIOError:
+                free = False
+            yield free
+
+    @contextlib.contextmanager
     def new_folder(self, target):
         """Fill a folder under another name and rename it when it is complete."""
         target.parent.mkdir(parents=True, exist_ok=True)

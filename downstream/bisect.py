@@ -6,7 +6,7 @@ answer and names the cause from a small change.
 """
 
 from .compare import ABSENT, BAD, GOOD, facts
-from .runner import COMPLETED
+from .runner import COMPLETED, SUITE
 from .store import Problem, read_json, write_json
 
 
@@ -78,7 +78,7 @@ class Bisection:
             return GOOD
         if not record["load"] or (kind == "test" and record["outcome"] != COMPLETED):
             return None
-        if kind == "test":
+        if kind == "test" and not name.endswith(SUITE):
             return BAD if finding["error"]["result"] == "missing" and found in (None, ABSENT) else None
         return GOOD
 

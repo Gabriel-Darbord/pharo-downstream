@@ -2,7 +2,7 @@
 
 import re
 
-from .compare import AT_LOAD
+from .compare import AT_LOAD, class_of
 from .explain import CONFIRMED, LIKELY
 
 HEAD = '''"{title}
@@ -106,8 +106,8 @@ def shown(group):
 
 def selection(finding, scope):
     """The tests that the script runs: one, or all of its class when it fails only after others."""
-    name = finding["name"].removesuffix(" (suite)")
-    test_class = name.split(">>")[0]
+    name = finding["name"]
+    test_class = class_of(name)
     if scope == "test" and ">>" in name:
         return f"(Smalltalk globals at: #{test_class}) buildSuite tests select: [ :each | each printString = '{quoted(name)}' ]"
     return f"(Smalltalk globals at: #{test_class}) buildSuite tests"

@@ -23,11 +23,20 @@ SCRIPT_LIMIT = 1200
 ONE_TEST_LIMIT = 300
 RESTARTS = 5
 MISSING_LIMIT = 80
+SUITE = " (suite)"  # after the name of a class: what fails is not one of its tests
 
 # A script of a report runs in a stock image, but takes the repositories from the mirrors. Metacello then asks a remote on
-# disk for something that only a remote on the network answers. This is the one thing that is added to the image.
+# disk for something that only a remote on the network answers. This and `PLACED` are all that is added to the image.
 MIRRORED = """IceGitFileRemote compile: 'projectPath
-	^ ''/'' join: (((path pathString withoutSuffix: ''.git'') substrings: ''/'') last: 2)' classified: 'accessing'"""
+	^ ''/'' join: (((path pathString withoutSuffix: ''.git'') substrings: ''/'') last: 2)' classified: 'accessing'.
+"""
+
+# There is no network either, so a file that the project would download is put in its place, as `DsFilePlacer` does.
+PLACED = """[ [ '{under}' asFileReference exists ] whileFalse: [ (Delay forMilliseconds: 200) wait ].
+'{to}' asFileReference exists ifFalse: [
+	'{to}' asFileReference parent ensureCreateDirectory.
+	'{from}' asFileReference copyTo: '{to}' asFileReference ] ] forkAt: Processor lowIOPriority.
+"""
 
 # How a run ended. Every one but `completed` is a result of its own.
 COMPLETED = "completed"
@@ -105,6 +114,8 @@ class Runner:
         else:
             raise Problem(f"{project.name} asks for more than {MISSING_LIMIT} repositories")
         record["outcome"] = outcome
+        if outcome == COMPLETED:
+            self.mirrors.remember(project, [c["url"] for c in record["load"]["commits"]])
         loaded = replace(prepared, folder=folder) if outcome == COMPLETED else None
         return record, loaded
 
@@ -183,31 +194,47 @@ class Runner:
         return outcome, ended_by, missing
 
     def run_script(self, image, project, path, limit=SCRIPT_LIMIT):
-        """Run a script of a report as a reader would. Answer the exit code; None when it hangs.
+        """Run a script of a report as a reader would. Answer whether the project loaded, and the exit code; None for a hang.
 
-        `limit` is the seconds that the last step can take.
+        A script registers its dependencies, and Metacello then reads baselines that the run did not need. So a script can
+        miss a repository too. `limit` is the seconds that the last step can take.
         """
+        for _ in range(MISSING_LIMIT):
+            loaded, code, output = self.try_script(image, project, path, limit)
+            missing = self.mirrors.missing_in(output) if code else []
+            if not missing:
+                break
+            for host, owner, name in missing:
+                self.log(f"{project.name}: fetching {owner}/{name} for {path.name}")
+                try:
+                    self.mirrors.ensure(host, owner, name)
+                except Problem as problem:
+                    self.log(f"{project.name}: {problem}")
+                    return loaded, code
+        return loaded, code
+
+    def try_script(self, image, project, path, limit):
         with self.store.work_folder() as work:
-            file = self.sandbox.path(work, "script.st")
             shutil.copy(path, work / "script.st")
-            (work / "mirrored.st").write_text(MIRRORED, encoding="utf-8")
-            files = [self.sandbox.path(work, "mirrored.st"), file]
-            try:
-                if "--save" in path.read_text(encoding="utf-8"):
-                    code = self.script_step(image, project, work, ["st", "--save", "--quit", *files], keep=PACKED)
-                    if code or not (work / PACKED).exists():
-                        return code or 1
+            added = MIRRORED + "".join(PLACED.format(**self.file_for(work, f)) for f in project.files)
+            (work / "added.st").write_text(added, encoding="utf-8")
+            files = [self.sandbox.path(work, "added.st"), self.sandbox.path(work, "script.st")]
+            loaded = True
+            if "--save" in path.read_text(encoding="utf-8"):
+                code = self.script_step(image, project, work, ["st", "--save", "--quit", *files], keep=PACKED)
+                loaded = code == 0 and (work / PACKED).exists()
+                if loaded:
                     (work / "loaded").mkdir()
                     shutil.move(work / PACKED, work / "loaded" / PACKED)
-                    image = replace(image, folder=work / "loaded", file=image.file_name)
-                return self.script_step(image, project, work, ["st", "--quit", *files], limit=limit)
-            finally:
-                shutil.copy(work / "output.txt", path.with_name(f"{path.stem}-{image.key}.txt"))
+            if loaded:
+                stock = replace(image, folder=work / "loaded", file=image.file_name) if (work / "loaded").exists() else image
+                code = self.script_step(stock, project, work, ["st", "--quit", *files], limit=limit)
+            shutil.copy(work / "output.txt", path.with_name(f"{path.stem}-{image.key}.txt"))
+            return loaded, code, tail(work / "output.txt", 20000)
 
     def script_step(self, image, project, work, arguments, keep="", limit=SCRIPT_LIMIT):
         with open(work / "output.txt", "ab") as output:
-            started = self.sandbox.start(image, work, arguments, output, keep=keep, display="display" in project.needs,
-                                         network=bool(project.files))
+            started = self.sandbox.start(image, work, arguments, output, keep=keep, display="display" in project.needs)
             hang = False
             try:
                 started.process.wait(limit)
@@ -245,6 +272,7 @@ class Runner:
     def read(self, events, end, record):
         """Add the events of one image to the record. Answer how it ended, and the test that ended it, if one did."""
         running = None
+        starting = []  # the tests of a class whose resources start
         finished = stopped = None
         loading = not record["load"]
         for event in events:
@@ -255,13 +283,18 @@ class Runner:
                 record["load"] = event
             elif kind == "changed":
                 record["changed"] = event
+            elif kind == "suite":
+                starting = event["tests"]
             elif kind == "start":
-                running = event["test"]
+                running, starting = event["test"], []
             elif kind == "end":
                 running = None
                 record["tests"][event.pop("test")] = event
             elif kind == "suite-error":
-                record["tests"][event.pop("test") + " (suite)"] = {**event, "result": "error"}
+                name = event.pop("test") + SUITE
+                for test in starting or [name]:
+                    record["tests"][test] = {**event, "result": "error"}
+                starting = []
             elif kind == "stopped":
                 stopped = event
             elif kind == "finished":
@@ -277,10 +310,12 @@ class Runner:
         if end["slow"] and not loading:
             record["error"] = {"class": "", "text": f"the tests take longer than {self.run_limit} seconds", "stack": []}
             return TOO_SLOW, None
-        if running and not stopped:
+        ended = [running] if running else starting
+        if ended and not stopped:
             result = "hang" if end["hang"] else "crash" if crashed(end) else "exit"
-            record["tests"][running] = {"result": result, "class": "", "text": reason(end), "stack": frames(end)}
-            return COMPLETED, running
+            for test in ended:
+                record["tests"][test] = {"result": result, "class": "", "text": reason(end), "stack": frames(end)}
+            return COMPLETED, ended[0]
         return self.ended(end, stopped, loading, record), None
 
     def ended(self, end, stopped, loading, record):

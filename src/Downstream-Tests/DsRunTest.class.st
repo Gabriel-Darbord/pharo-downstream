@@ -49,10 +49,27 @@ DsRunTest >> testResourceThatDoesNotStartIsAnErrorOfItsClass [
 	| event |
 	self run: { (DsSampleWithResource selector: #testPass) } of: DsSampleWithResource.
 	self run: { (DsSample selector: #testPass) } of: DsSample.
-	self assert: self eventNames asArray equals: #( 'suite-error' 'start' 'end' ).
-	event := self events first.
+	self assert: self eventNames asArray equals: #( 'suite' 'suite-error' 'suite' 'start' 'end' ).
+	self assert: (self events first at: 'tests') equals: #( 'DsSampleWithResource(DsSample)>>#testPass' ).
+	event := self events second.
 	self assert: (event at: 'test') equals: 'DsSampleWithResource'.
 	self assert: (event at: 'text') equals: 'no resource'
+]
+
+{ #category : 'tests' }
+DsRunTest >> testResourceThatFailsCostsOnlyItsClass [
+	"SUnit signals a failure for a resource that is not available, and an assertion in a set up does too. Neither is an `Error`."
+
+	{
+		DsAbsentResource.
+		DsFailingResource } do: [ :resource |
+			self setUp.
+			DsSampleWithResource
+				resources: { resource }
+				during: [ self run: { (DsSampleWithResource selector: #testPass) } of: DsSampleWithResource ].
+			self run: { (DsSample selector: #testPass) } of: DsSample.
+			self assert: self eventNames asArray equals: #( 'suite' 'suite-error' 'suite' 'start' 'end' ).
+			self assert: (self events second at: 'class') equals: 'TestFailure' ]
 ]
 
 { #category : 'tests' }

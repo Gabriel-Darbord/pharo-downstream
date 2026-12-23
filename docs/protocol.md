@@ -32,8 +32,9 @@ The image never decides what a result means. The host does, from the journal and
 | `loaded` | the project is loaded; it gives the commit of every repository, and the names that nothing defines any more |
 | `changed` | a change to Pharo is loaded beside the project |
 | `tests` | the tests are chosen; it gives their number |
+| `suite` | the resources of a test class start; it gives the tests of the class |
 | `start`, `end` | a test starts or ends; `end` gives the result, the error and its stack |
-| `suite-error` | a test class or its resource fails before its tests run |
+| `suite-error` | the tests of a class cannot be made, or a resource that they need fails |
 | `background` | a process that is not the main one stops with an error |
 | `hit` | a watched method runs for the first time |
 | `missing-package`, `probe-error` | the image cannot do what the request asks for |
@@ -54,6 +55,6 @@ The exit code of `pharo … test` does not say whether tests failed, so it is no
 | `too-slow` | all tests together take more than 30 minutes |
 | `too-many-restarts` | six tests ended the image |
 
-A test ends as `passed`, `failure`, `error`, `skipped`, `timeout`, `hang`, `crash` or `exit`. The last three end the image too. The host then starts the image again for the tests that are left.
+A test ends as `passed`, `failure`, `error`, `skipped`, `timeout`, `hang`, `crash` or `exit`. The last three end the image too. The host then starts the image again for the tests that are left. When a resource ends the image, all the tests that need it get this result.
 
 `timeout` means that SUnit could stop the test. `hang` means that it could not: the image did not answer any more, and the host ended it.

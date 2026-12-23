@@ -45,12 +45,10 @@ class Project:
     def load_request(self):
         return {"baseline": self.baseline, "repository": self.address, "groups": self.groups}
 
-    def lock(self, mirrors, commit=None, refresh=False):
+    def lock(self, mirrors, commit=None):
         """Choose the commit that every image loads."""
         scheme, owner, name, branch, _ = self.parts
         path = mirrors.ensure(HOST[scheme], owner, name)
-        if refresh:
-            mirrors.refresh(path)
         self.commit = mirrors.commit(path, commit or branch)
         return self
 

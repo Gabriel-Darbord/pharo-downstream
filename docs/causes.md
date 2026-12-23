@@ -53,6 +53,8 @@ Some tests fail only after others. The tool finds out how little is enough: the 
 
 An error of a background process has a script too. When the load starts the process, the script only loads the project and waits. When a test starts it, the script runs the tests of this class and waits.
 
-With `--confirm`, the tool runs the script in both stock images, and the report says whether it fails in one and passes in the other. In this check, the repositories come from the local mirrors. This needs one method more in the stock image, `IceGitFileRemote>>projectPath`, because Metacello asks a remote on disk for a name that only a remote on GitHub has. The script itself does not need it.
+With `--confirm`, the tool runs the script in both stock images, and the report says whether it fails in one and passes in the other. In this check, the repositories come from the local mirrors. This needs one method more in the stock image, `IceGitFileRemote>>projectPath`, because Metacello asks a remote on disk for a name that only a remote on GitHub has. The script itself does not need it. There is no network in this check either: the host puts the files that the project would download in their place.
+
+A script can ask for a repository that the run did not need: to register a dependency, Metacello reads the baselines of everything that the dependency names, also of what is not loaded then. The host clones what is missing, and the script runs again. When the project does not load with the script, the report says that the script was not checked. This is not the same as a script that shows nothing.
 
 The script registers its dependencies and does not lock them. Metacello does not load a locked project that is not in the image yet. [pharo-metacello-pin](https://github.com/newapplesho/pharo-metacello-pin) locks, and therefore loads every project by itself, one after the other. Here, the groups that the baseline of the project asks for would be lost that way.

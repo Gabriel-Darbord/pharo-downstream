@@ -8,7 +8,7 @@ two runs of the same side is unstable, whatever the other side says.
 import re
 from collections import Counter
 
-from .runner import COMPLETED
+from .runner import COMPLETED, SUITE
 
 GOOD, BAD, SKIPPED, ABSENT = "good", "bad", "skipped", "absent"
 AT_LOAD = ("load", "after the load")
@@ -33,15 +33,24 @@ def signature(error):
     return " | ".join([error.get("class", ""), normal(error.get("text")), top_frame(error)])
 
 
+def class_of(test):
+    """Answer the class of `FooTest>>#testBar`, of the inherited `FooTest(BarTest)>>#testBar`, and of `FooTest (suite)`."""
+    return re.match(r"\w*", test)[0] or test
+
+
 def facts(record):
-    """Answer {key: (state, error)} for one record. A key is a pair such as ("test", "FooTest>>#testBar")."""
+    """Answer {key: (state, error)} for one record. A key is a pair such as ("test", "FooTest>>#testBar").
+
+    A record with `loadOnly` says nothing about how the tests end, because they did not run.
+    """
     outcome = record["outcome"]
     found = {}
     if not record["load"]:
         return {("load", record["project"]): (BAD, {**record.get("error", {}), "result": outcome})}
     found["load", record["project"]] = (GOOD, None)
     ended = {**record.get("error", {}), "result": outcome}
-    found["run", record["project"]] = (GOOD, None) if outcome == COMPLETED else (BAD, ended)
+    if not record.get("loadOnly"):
+        found["run", record["project"]] = (GOOD, None) if outcome == COMPLETED else (BAD, ended)
     for name, test in record["tests"].items():
         state = {"passed": GOOD, "skipped": SKIPPED}.get(test["result"], BAD)
         found["test", name] = (state, test if state == BAD else None)
@@ -66,20 +75,22 @@ class Side:
     def __init__(self, records):
         self.facts = [facts(record) for record in records]
         self.loaded = [bool(record["load"]) for record in records]
+        self.completed = [found.get(("run", record["project"]), (None,))[0] == GOOD for found, record in zip(self.facts, records)]
 
     def states(self, key):
         """Answer the state of one fact in every run that could tell it."""
-        kind = key[0]
+        kind, name = key
         states = []
-        for found, loaded in zip(self.facts, self.loaded):
+        for found, loaded, completed in zip(self.facts, self.loaded, self.completed):
             if key in found:
                 states.append(found[key][0])
             elif kind == "load":
                 states.append(GOOD)
             elif loaded and kind in PRESENCE:
                 states.append(GOOD)
-            elif loaded and kind == "test" and found[("run", next(k[1] for k in found if k[0] == "run"))][0] == GOOD:
-                states.append(ABSENT)
+            elif completed and kind == "test":
+                started = name.endswith(SUITE) and any(k == "test" and class_of(n) == class_of(name) for k, n in found)
+                states.append(GOOD if started else ABSENT)
         return states
 
     def error(self, key):
@@ -105,6 +116,9 @@ def compare(records_a, records_b):
             error = {"result": "missing", "class": "", "text": "the test does not exist with the change", "stack": []}
         result[verdict].append({"kind": key[0], "name": key[1], "error": error,
                                 "without": tally(states_a), "with": tally(states_b)})
+    # A class whose suite cannot be made has no tests any more. The error of the suite says why, so it stands for them.
+    broken = {class_of(f["name"]) for f in result["new"] if f["name"].endswith(SUITE)}
+    result["new"] = [f for f in result["new"] if f["error"]["result"] != "missing" or class_of(f["name"]) not in broken]
     return result
 
 

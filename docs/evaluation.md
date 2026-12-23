@@ -50,7 +50,7 @@ Run them again with `python3 -m evaluation.breakages --confirm`, and with `--fix
 
 ## Planted cases
 
-[`evaluation/planted.json`](../evaluation/planted.json) has twelve small projects and one planted change that breaks most of them, each in its own way. All parts of the change are in the same image, so the tool must also tell them apart.
+[`evaluation/planted.json`](../evaluation/planted.json) has fourteen small projects and one planted change that breaks most of them, each in its own way. All parts of the change are in the same image, so the tool must also tell them apart.
 
 | Planted | What the report must say |
 | --- | --- |
@@ -66,10 +66,12 @@ Run them again with `python3 -m evaluation.breakages --confirm`, and with `--fix
 | an endless loop that stops the whole image | new `hang`, a guess: the method that was written again |
 | a crash of the VM | new `crash`, a guess: the method that was written again |
 | an error in a background process | new background error, likely cause: the removed method. All tests pass |
+| a test resource that uses a removed method | new errors for both tests of the class, likely cause: the removed method |
+| a test resource that is never available, before a class that the change breaks | one failure on both sides, and the new error of the second class |
 
-Ten runs in a row gave the right answer for all twelve. With `--confirm`, the tool also confirms each cause, and each script fails with the change and passes without it.
+Ten runs in a row gave the right answer for all fourteen. With `--confirm`, the tool also confirms each cause, and each script fails with the change and passes without it.
 
-The first run of the tool on these cases found 7 of 12. The first run with `--confirm` found three more faults. All of them were in the tool, not in the cases, and were corrected before these runs.
+The first run of the tool on these cases found 7 of 12. The first run with `--confirm` found three more faults. All of them were in the tool, not in the cases, and were corrected before these runs. The two cases with a resource came later, after a review: the tool stopped at such a resource, or reported its tests as missing.
 
 Run them with `python3 -m evaluation.planted --times 10`. Two of them also run in the CI.
 

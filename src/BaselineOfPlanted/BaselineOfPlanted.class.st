@@ -36,5 +36,5 @@ BaselineOfPlanted >> projectPackages [
 
 	^ #( 'Planted-RemovedMethod' 'Planted-RenamedClass' 'Planted-ChangedAnswer' 'Planted-Override' 'Planted-HiddenChange'
 	     'Planted-OldFailure' 'Planted-RandomFailure' 'Planted-LoadError' 'Planted-EndlessLoop' 'Planted-FrozenImage'
-	     'Planted-Crash' 'Planted-BackgroundError' )
+	     'Planted-Crash' 'Planted-BackgroundError' 'Planted-ResourceSetUp' 'Planted-AbsentResource' )
 ]

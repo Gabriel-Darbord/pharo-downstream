@@ -141,7 +141,7 @@ class Container(Sandbox):
                     raise Problem(f"the container does not build: {done.stderr[-800:]}")
         return name
 
-    def launch(self, image, work, arguments, output, keep="", display=False, network=False):
+    def launch(self, image, work, arguments, output, keep="", display=False):
         """Run a copy of the image. `work` is the only folder that it can write to.
 
         `keep` names a file of `work` that gets the folder of the image at the end, as a tar archive. `display`
@@ -157,7 +157,7 @@ class Container(Sandbox):
                   + (f"tar cf /work/{keep} .; " if keep else "") + "exit $code; }")
         relative = self.executable().relative_to(self.vm)
         command = ["docker", "run", "--name", name, "--platform", "linux/amd64", "--init",
-                   "--network", "bridge" if network else "none", "--memory", self.memory, "--pids-limit", "1024",
+                   "--network", "none", "--memory", self.memory, "--pids-limit", "1024",
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                    "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp/home",
                    "-v", f"{image.folder}:/image:ro", "-v", f"{self.vm}:/vm:ro",
@@ -205,7 +205,7 @@ class Native(Sandbox):
             raise Problem(f"there is no stable VM for {platform.system()} {machine}. Use a container, or give --vm")
         super().__init__(store, series, vm, slots)
 
-    def launch(self, image, work, arguments, output, keep="", display=False, network=False):
+    def launch(self, image, work, arguments, output, keep="", display=False):
         home = work / "home"
         home.mkdir(exist_ok=True)
         (home / ".gitconfig").write_text(git_config(self.store.folder("mirrors")))

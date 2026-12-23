@@ -88,6 +88,10 @@ def script_note(group):
     checked = group["scriptChecked"]
     if checked and checked["shows"]:
         return ", which fails in a stock image with the change and passes in one without it"
+    if checked and not checked["loads"]:
+        return ", which was **not** checked: the project does not load with it in a stock image"
+    if checked and checked["without"] != 0:
+        return ", which fails in a stock image without the change too"
     if checked:
         return ", which does **not** show it in a stock image"
     return ""

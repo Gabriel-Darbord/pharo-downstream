@@ -1,20 +1,23 @@
 """Local mirrors of Git repositories.
 
 An image never talks to GitHub. Git rewrites the address of a repository to the mirror on disk (`insteadOf`), so
-Metacello and Iceberg load as they always do. Two things follow. Each repository is downloaded once. And because a
-mirror does not move while two images are compared, both find every branch and tag at the same commit.
+Metacello and Iceberg load as they always do. Two things follow. Each repository is cloned once. And because a mirror
+does not move while two images are compared, both find every branch and tag at the same commit. Before a comparison,
+the mirrors that its projects load from are brought up to date, the ones of their dependencies too.
 """
 
+import hashlib
 import re
 import subprocess
 import time
 
-from .store import Problem
+from .store import Problem, read_json, write_json
 
 HOSTS = ("github.com", "gitlab.com", "bitbucket.org")
-MISSING = re.compile(r"/mirrors/([\w.-]+)/([\w.-]+)/([\w.-]+?)(?:\.git)?(?=['/\s\"]|$)")
+MIRROR = re.compile(r"/mirrors/([\w.-]+)/([\w.-]+)/([\w.-]+?)(?:\.git)?(?=['/\s\"]|$)")
 PAUSE = 2
 AGE = 24 * 3600
+STAMP = "downstream-refreshed"
 
 
 def git(*arguments, check=True, binary=False):
@@ -26,8 +29,9 @@ def git(*arguments, check=True, binary=False):
 
 
 class Mirrors:
-    def __init__(self, store):
+    def __init__(self, store, log=print):
         self.store = store
+        self.log = log
         self.root = store.folder("mirrors")
 
     def path(self, host, owner, name):
@@ -50,15 +54,57 @@ class Mirrors:
             short.symlink_to(path.name)  # an address may end without .git
         time.sleep(PAUSE)
 
-    def refresh(self, path):
-        """Bring a mirror up to date when it is older than a day. Only before a comparison, never during one."""
-        stamp = path / "downstream-refreshed"
-        last = stamp.stat().st_mtime if stamp.exists() else path.stat().st_ctime
-        if time.time() - last < AGE:
+    def steady(self):
+        """No mirror moves while this is held. Every run that compares something holds it, also in another process."""
+        return self.store.shared("mirrors")
+
+    def renew(self, paths):
+        """Bring mirrors up to date. Only before a comparison, never during one."""
+        if not paths:
             return
+        with self.store.alone("mirrors") as alone:
+            if not alone:
+                self.log("the mirrors stay as they are, because another comparison uses them")
+                return
+            self.log(f"bringing {len(paths)} mirrors up to date")
+            for path in paths:
+                try:
+                    self.refresh(path)
+                except Problem as problem:
+                    self.log(f"{path.parent.name}/{path.stem} stays as it is: {problem}")
+
+    def old(self, projects=None):
+        """Answer the mirrors older than a day: the ones that these projects took in an earlier load, or all of them.
+
+        A project that never loaded can need any.
+        """
+        found = set(self.root.glob("*/*/*.git"))
+        if projects is not None and all(self.memory(project).exists() for project in projects):
+            found &= {self.path(*names) for project in projects for names in read_json(self.memory(project))}
+        return sorted(path for path in found if self.is_old(path))
+
+    def memory(self, project):
+        name = hashlib.sha256(f"{project.repository} {project.baseline}".encode()).hexdigest()[:16]
+        return self.store.folder("needed") / f"{name}.json"
+
+    def remember(self, project, addresses):
+        """Write down the repositories that a load took. Two versions of Pharo can need different ones."""
+        file = self.memory(project)
+        with self.store.lock("needed"):
+            known = {tuple(names) for names in read_json(file)} if file.exists() else set()
+            found = known | set(self.named_in(" ".join(addresses)))
+            if found != known:
+                write_json(file, sorted(found))
+
+    def is_old(self, path):
+        stamp = path / STAMP
+        last = stamp.stat().st_mtime if stamp.exists() else path.stat().st_ctime
+        return time.time() - last >= AGE and bool(git("-C", path, "config", "remote.origin.url", check=False))
+
+    def refresh(self, path):
         with self.store.lock("network"):
             git("-C", path, "fetch", "--quiet", "--prune", "origin")
-            stamp.touch()
+            (path / STAMP).touch()
             time.sleep(PAUSE)
 
     def commit(self, path, name=None):
@@ -73,15 +119,18 @@ class Mirrors:
             raise Problem(f"{path.parent.name}/{path.stem} has no commit {wanted}")
         return found
 
-    def missing_in(self, text):
-        """Answer the repositories that a load asked for and did not find, from its error.
+    def named_in(self, text):
+        """Answer the repositories whose mirrors a text names.
 
         The text comes from the code of a project, so only a plain name on a known host counts.
         """
         found = []
-        for host, owner, name in MISSING.findall(text):
-            if host not in HOSTS or owner.startswith(".") or name.startswith("."):
-                continue
-            if (host, owner, name) not in found and not self.path(host, owner, name).exists():
-                found.append((host, owner, name))
+        for names in MIRROR.findall(text):
+            host, owner, name = names
+            if host in HOSTS and not owner.startswith(".") and not name.startswith(".") and names not in found:
+                found.append(names)
         return found
+
+    def missing_in(self, text):
+        """Answer the repositories that a load asked for and did not find, from its error."""
+        return [names for names in self.named_in(text) if not self.path(*names).exists()]

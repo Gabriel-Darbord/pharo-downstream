@@ -120,10 +120,10 @@ DsRun >> commits [
 
 { #category : 'testing' }
 DsRun >> forSuiteOf: aClass do: aBlock [
-	"To build a suite and to start its resources runs code of the project."
+	"To build a suite and to start its resources runs code of the project. A resource that is not available signals a failure, and a failure is no `Error`: whatever ends a test must end no more than this suite."
 
 	^ aBlock
-		  on: Error
+		  on: TestResult error , TestResult failure , TestResult skip , Halt
 		  do: [ :e |
 				  journal event: 'suite-error' with: { ('test' -> aClass name asString) } exception: e.
 				  #(  ) ]
@@ -291,8 +291,9 @@ DsRun >> run [
 
 { #category : 'testing' }
 DsRun >> run: tests of: aClass with: aResult [
-	"One suite for each class, so that a test resource that does not start costs only the tests that need it."
+	"One suite for each class, so that a test resource that does not start costs only the tests that need it. The journal has their names first, because none of them starts then."
 
+	journal event: 'suite' with: { ('tests' -> (tests collect: [ :each | aResult nameOf: each ] as: Array)) }.
 	self forSuiteOf: aClass do: [ (DsSuite new addTests: tests) run: aResult ]
 ]
 

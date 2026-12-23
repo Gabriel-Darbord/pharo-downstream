@@ -150,15 +150,18 @@ def search_build(options):
     runner = make_runner(options, series)
     [(project, commit)] = choose([options.project])
 
-    def compare(good, bad, out):
+    def compare(good, bad, out, refresh=False):
         comparison = Comparison(runner, builds.build(good, series), builds.build(bad, series), out, repeat=options.repeat,
                                 confirm=options.confirm and out.name != "ends", jobs=options.jobs, log=log)
         out.mkdir(parents=True, exist_ok=True)
-        results = comparison.run(comparison.open([(project, commit)], refresh=out.name == "ends"))
+        results = comparison.run(comparison.open([(project, commit)], refresh))
         write_report(out, comparison, results)
         return results[0]
 
-    found = Bisection(runner, builds, numbers, series, project, folder, compare, log).run(options.test)
+    # The ends bring the mirrors up to date. After that, every build must find the same ones.
+    compare(numbers[0], numbers[-1], folder / "ends", refresh=True)
+    with runner.mirrors.steady():
+        found = Bisection(runner, builds, numbers, series, project, folder, compare, log).run(options.test)
     text = page(project, numbers, series, found)
     (folder / "report.md").write_text(text, encoding="utf-8")
     print(text)
@@ -169,12 +172,14 @@ def run_in_one_image(options):
     image = Builds(Store(options.home), options.pharo).resolve(options.image)
     runner = make_runner(options, image.series)
     folder = options.out or Path("downstream-reports") / f"run-{image.key}"
+    chosen = choose(options.projects, options.all)
+    runner.mirrors.renew(runner.mirrors.old([project for project, _ in chosen]))
     bad = 0
 
     def run(choice):
         project, commit = choice
         try:
-            project.lock(runner.mirrors, commit, refresh=True)
+            project.lock(runner.mirrors, commit)
             with runner.store.work_folder() as work:
                 record, _ = runner.run(image, project, work)
         except Problem as problem:
@@ -186,9 +191,9 @@ def run_in_one_image(options):
         log(f"{project.name}: {record['outcome']}, {said} ({record['seconds']:.0f} s)")
         return record["outcome"] == COMPLETED
 
-    with ThreadPoolExecutor(max(1, options.jobs)) as pool:
+    with runner.mirrors.steady(), ThreadPoolExecutor(max(1, options.jobs)) as pool:
         try:
-            bad = sum(not good for good in pool.map(run, choose(options.projects, options.all)))
+            bad = sum(not good for good in pool.map(run, chosen))
         except BaseException:
             pool.shutdown(wait=False, cancel_futures=True)
             runner.sandbox.stop_all()
@@ -214,7 +219,7 @@ def make_runner(options, series):
     sandbox.sweep()
     if sandbox.kind != "container":
         log("no container: the code of the projects runs on this machine with all your rights")
-    return Runner(store, sandbox, Mirrors(store), test_limit=options.test_limit, log=log)
+    return Runner(store, sandbox, Mirrors(store, log), test_limit=options.test_limit, log=log)
 
 
 def list_projects(options):

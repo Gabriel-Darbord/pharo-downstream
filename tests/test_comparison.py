@@ -1,16 +1,22 @@
 """How a comparison confirms a cause, with a runner that starts no image."""
 
+import contextlib
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from downstream.comparison import Comparison
+from downstream.builds import Image
+from downstream.compare import compare
+from downstream.comparison import Comparison, default_folder
 from downstream.explain import CONFIRMED, Explainer, LIKELY, UNKNOWN
 from downstream.imagediff import Change, difference
+from downstream.projects import Project
+from downstream.store import Problem, Store
 from tests.builders import catalogue, cls, error, method, record
 
+FAILED = {**record(loaded=False, outcome="load-error", error=error("gone")), "conflicts": []}
 CLASSES = [cls("Node"), cls("Account")]
 OLD = [{"kind": "global", "name": n, "class": "Node class", "alias": "Node"} for n in ("OldA", "OldB")]
 USED = [{"name": n, "users": ["Reader>>read"]} for n in ("OldA", "OldB")]
@@ -44,6 +50,102 @@ class FakeRunner:
         tests = self.behaves(image.back, only)
         made["tests"] = {name: t if isinstance(t, dict) else {"result": t} for name, t in tests.items() if only is None or name in only}
         return made
+
+
+class RepeatTest(unittest.TestCase):
+
+    def test_a_load_that_fails_is_repeated_as_often_as_a_test(self):
+        """The side that loads runs its tests once: what is compared is the load."""
+        runs = []
+
+        class Loads(FakeRunner):
+            def load(self, image, project, folder):
+                runs.append(image.label)
+                return (record(), SimpleNamespace(folder=folder)) if image.label == "old" else (FAILED, None)
+
+        with tempfile.TemporaryDirectory() as folder:
+            images = [SimpleNamespace(label=label) for label in ("old", "new")]
+            made = Comparison(Loads(None), *images, Path(folder), repeat=4, log=lambda _: None)
+            records, loaded = [[record({"T>>#a": "passed"})], [FAILED]], [images[0], None]
+            made.repeat_runs(None, Path(folder), records, loaded)
+            found = compare(*records)
+        self.assertEqual(sorted(runs), ["new"] * 3 + ["old"] * 3)
+        self.assertEqual([(f["kind"], f["without"], f["with"]) for f in found["new"]], [("load", "0/4", "4/4")])
+        self.assertEqual(found["unstable"], [])
+
+
+class OldMirrorTest(unittest.TestCase):
+    """A project whose load takes, or can have needed, a mirror that nobody brought up to date."""
+
+    def run_with(self, loads, refresh=True):
+        """Answer what happened, in order. `loads(up to date)` says whether the project loads."""
+        said = []
+        state = {"old": ["dependency"]}
+
+        class Runs(FakeRunner):
+            mirrors = SimpleNamespace(
+                ensure=lambda *_: None, commit=lambda *_: "c", steady=contextlib.nullcontext,
+                old=lambda projects=None: [] if projects and not said else state["old"],
+                renew=lambda paths: paths and (said.append(f"renew {paths[0]}"), state.update(old=[])))
+
+            def prepare(self, image):
+                pass
+
+            def run(self, image, project, folder, **options):
+                said.append(f"load {image.label}")
+                good = loads(not state["old"])
+                return (record({"T>>#a": "passed"}, restarts=0), image) if good else ({**FAILED, "restarts": 0}, None)
+
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Runs(None)
+            runner.store, runner.sandbox = Store(folder), SimpleNamespace(kind="container", stopping=False)
+            images = [Image(label, label, Path(folder), "15") for label in ("a", "a")]
+            made = Comparison(runner, *images, Path(folder) / "out", log=lambda _: None)
+            [result] = made.run(made.open([(Project("P", "github://o/p:main", "P", []), None)], refresh=refresh))
+        return said, result["counts"]["with"]["outcome"]
+
+    def test_it_is_compared_again_with_new_mirrors(self):
+        both = ["load a", "load a"]
+        self.assertEqual(self.run_with(lambda new: True), ([*both, "renew dependency", *both], "completed"))
+        self.assertEqual(self.run_with(lambda new: new), ([*both, "renew dependency", *both], "completed"))
+        self.assertEqual(self.run_with(lambda new: False), ([*both, "renew dependency", *both], "load-error"))
+
+    def test_not_when_the_mirrors_must_stay(self):
+        self.assertEqual(self.run_with(lambda new: new, refresh=False), (["load a", "load a"], "load-error"))
+
+
+class ScriptCheckTest(unittest.TestCase):
+
+    def check(self, without, with_change):
+        """Each side answers whether the project loads, and the exit code."""
+        runner = SimpleNamespace(store=None, run_script=lambda image, *_: {"old": without, "new": with_change}[image])
+        return Comparison(runner, "old", "new", Path()).check_script(None, None, 1)
+
+    def test_it_shows_the_failure(self):
+        self.assertTrue(self.check((True, 0), (True, 1))["shows"])
+        self.assertTrue(self.check((True, 0), (True, None))["shows"])
+        self.assertFalse(self.check((True, 0), (True, 0))["shows"])
+
+    def test_a_script_that_does_not_load_shows_nothing(self):
+        for sides in (((False, 1), (False, 1)), ((True, 0), (False, 1))):
+            checked = self.check(*sides)
+            self.assertEqual((checked["loads"], checked["shows"]), (False, False))
+
+
+class OpenTest(unittest.TestCase):
+
+    def test_a_changed_image_is_another_comparison(self):
+        def images(key):
+            return [Image("15-170", "Pharo 15 build 170", Path(), "15", build=170), Image(key, "new", Path(), "15")]
+        runner = SimpleNamespace(store=None, sandbox=SimpleNamespace(kind="container"), mirrors=None)
+        old, changed = images("folder-aaaaaaaaaaaa"), images("folder-bbbbbbbbbbbb")
+        with tempfile.TemporaryDirectory() as folder:
+            Comparison(runner, *old, Path(folder)).open([], refresh=False)
+            Comparison(runner, *old, Path(folder)).open([], refresh=False)
+            with self.assertRaisesRegex(Problem, "holds another comparison"):
+                Comparison(runner, *changed, Path(folder)).open([], refresh=False)
+        self.assertEqual(default_folder(*old), "15-170--new-aaaaaaaa")
+        self.assertEqual(default_folder(*changed), "15-170--new-bbbbbbbb")
 
 
 class ProbeTest(unittest.TestCase):

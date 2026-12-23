@@ -1,12 +1,13 @@
 """Images: the builds of files.pharo.org, the image of a pull request, or a file."""
 
+import hashlib
 import re
 import time
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .fetch import download, read_json_url, read_url
+from .fetch import download, download_latest, read_json_url, read_url
 from .store import Problem, digest_of_files
 
 FILES = "https://files.pharo.org"
@@ -20,7 +21,7 @@ LISTING_AGE = 6 * 3600
 
 @dataclass(frozen=True)
 class Image:
-    """An unpacked image. `key` names it in the store, `label` in a report.
+    """An unpacked image. `key` names it in the store, `label` in a report. The key of a file comes from its contents.
 
     `merged` has the two commits that Jenkins merged for the image of a pull request: its last one, and the base. The
     merge itself is on no server.
@@ -42,7 +43,7 @@ class Image:
         return self.file or next(self.folder.glob("*.image")).name
 
     def as_json(self):
-        return {"label": self.label, "pharo": self.series, "commit": self.commit, "build": self.build, "url": self.url}
+        return {"key": self.key, "label": self.label, "pharo": self.series, "commit": self.commit, "build": self.build, "url": self.url}
 
 
 class Builds:
@@ -80,7 +81,7 @@ class Builds:
             series, number = self.number(name)
             return self.build(number, series)
         if re.match(r"https?://", name):
-            return self.from_zip(download(self.store, name, self.store.folder("downloads") / Path(name).name), name)
+            return self.from_address(name)
         path = Path(name).expanduser()
         if not path.exists():
             raise Problem(f"{name} is neither a build number, an address nor a file")
@@ -99,9 +100,17 @@ class Builds:
         folder = self.unpack(archive, f"{series}-{number}")
         return Image(f"{series}-{number}", f"Pharo {series} build {number}", folder, series, commit, number, url)
 
+    def from_address(self, url):
+        """Two addresses can end in one name, and the file of an address can change."""
+        name = url.split("?")[0].rstrip("/").rsplit("/", 1)[1]
+        folder = self.store.folder("downloads", "addresses", hashlib.sha256(url.encode()).hexdigest()[:16])
+        return self.from_zip(download_latest(self.store, url, folder / name), url)
+
     def from_zip(self, archive, url=""):
         match = re.search(r"-64bit-([0-9a-f]{7,})\.zip$|sha\.([0-9a-f]+)\.", archive.name)
-        folder = self.unpack(archive, f"file-{archive.stem}-{archive.stat().st_size}")
+        with open(archive, "rb") as contents:
+            digest = hashlib.file_digest(contents, "sha256").hexdigest()[:12]
+        folder = self.unpack(archive, f"file-{digest}")
         return Image(folder.name, archive.stem, folder, series_of(folder), (match and (match[1] or match[2])) or "", 0, url)
 
     def from_folder(self, folder):

@@ -92,6 +92,23 @@
    "new": [["background", "PlantedLogger>>#flush", "background"]],
    "cause": "the change removes the method `PlantedLogger>>#flush`",
    "confidence": "likely"
+  },
+  {
+   "case": "a test resource that the change breaks",
+   "project": "ResourceSetUp",
+   "change": "removes PlantedAccount>>#total, which the set up of a test resource sends, so that no test of the class starts",
+   "new": [["test", "PlantedResourceSetUpTest>>#testNumber", "error"], ["test", "PlantedResourceSetUpTest>>#testTotal", "error"]],
+   "cause": "the change removes the method `PlantedAccount>>#total`",
+   "confidence": "likely"
+  },
+  {
+   "case": "a test resource that is never available, and after it a test class that the change breaks",
+   "project": "AbsentResource",
+   "change": "removes PlantedAccount>>#total, which only the second class sends",
+   "new": [["test", "PlantedAfterResourceTest>>#testTotal", "error"]],
+   "old": [["test", "PlantedAbsentResourceTest>>#testServer", "error"]],
+   "cause": "the change removes the method `PlantedAccount>>#total`",
+   "confidence": "likely"
   }
  ]
 }

@@ -42,6 +42,24 @@ class CompareTest(unittest.TestCase):
     def test_skipped_on_one_side_says_nothing(self):
         self.assertEqual(verdicts([record({T: "skipped"})], [record({T: error()})]), {})
 
+    def test_a_suite_that_cannot_be_made_stands_for_its_tests(self):
+        """Its tests are gone on one side, and the class has no error of its own on the other."""
+        suite = error("Account did not understand #total")
+        found = compare([record({T: "passed", "FooTest(BarTest)>>#testBaz": "passed", "OtherTest>>#testA": "passed"})],
+                        [record({"FooTest (suite)": suite})])["new"]
+        self.assertEqual([(f["name"], f["error"]["result"]) for f in found], [("FooTest (suite)", "error"), ("OtherTest>>#testA", "missing")])
+        self.assertEqual(found[0]["error"]["text"], "Account did not understand #total")
+
+    def test_a_suite_that_fails_after_its_tests_is_new(self):
+        self.assertEqual(verdicts([record({T: "passed"})], [record({T: "passed", "FooTest (suite)": error()})]), {"new": ["FooTest (suite)"]})
+
+    def test_a_load_without_tests_says_nothing_about_them(self):
+        failed = record(loaded=False, outcome="load-error", error=error("gone"))
+        only_loaded = record(loadOnly=True)
+        found = compare([record({T: error()}), only_loaded, only_loaded], [failed] * 3)
+        self.assertEqual([(f["kind"], f["without"], f["with"]) for f in found["new"]], [("load", "0/3", "3/3")])
+        self.assertEqual(found["unstable"], [])
+
     def test_load_error(self):
         failed = record(loaded=False, outcome="load-error", error=error("gone"))
         found = compare([record({T: "passed"})], [failed])

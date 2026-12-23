@@ -12,7 +12,7 @@ This is the default, and needs Docker. An image runs with:
 - your user number, no capabilities, and no way to gain rights;
 - limits for memory and for the number of processes.
 
-The host downloads the repositories. An image never gets a token, and the tool asks for none.
+The host downloads the repositories, and the files that a project of the list is known to download. This is also so for the scripts that `--confirm` runs. An image never gets a token, and the tool asks for none.
 
 What the image writes is data that somebody else controls. The host deletes every link and pipe in the folder of a run before it reads anything there. It clones a repository that an image asks for only from github.com, gitlab.com and bitbucket.org, and only by a plain `owner/name`. A report shows text of the projects, such as the text of an error.
 

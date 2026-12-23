@@ -1,18 +1,23 @@
+import http.server
+import io
 import os
+import subprocess
 import tempfile
+import threading
 import unittest
+import zipfile
 from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
-from downstream.builds import Builds, series_of
-from downstream.fetch import read_json_url
+from downstream.builds import Builds, Image, series_of
+from downstream.fetch import download_latest, read_json_url
 from downstream.explain import LIKELY, Cause, Group
-from downstream.mirrors import Mirrors
+from downstream.mirrors import AGE, STAMP, Mirrors
 from downstream.projects import Project, choose, read_projects
 from downstream.report import markdown
 from downstream.runner import Runner, version_line
-from downstream.sandbox import only_plain_files
+from downstream.sandbox import Container, only_plain_files
 from downstream.script import pinned, write_script
 from downstream.store import Problem, Store, read_json_lines
 from tests.builders import error, record
@@ -74,6 +79,90 @@ class MirrorsTest(WithStore):
         self.assertEqual(Mirrors(self.store).missing_in(text), [])
 
 
+class RenewTest(WithStore):
+    """Mirrors of repositories on this disk: a project, a dependency that gets a tag after it was cloned, and another one."""
+
+    def setUp(self):
+        super().setUp()
+        self.said = []
+        self.mirrors = Mirrors(self.store, self.said.append)
+        self.project = Project("P", "github://o/project:main/src", "P", [])
+        for name in ("project", "dependency", "other"):
+            origin = self.store.folder("origins") / name
+            self.git("init", "--quiet", "--initial-branch=main", origin)
+            self.commit(name)
+            path = self.mirrors.path("github.com", "o", name)
+            self.git("clone", "--quiet", "--mirror", origin, path)
+            self.set_age(path, AGE + 60)
+        self.mirrors.remember(self.project, [f"file:///mirrors/github.com/o/{name}.git" for name in ("project", "dependency")])
+        pause = mock.patch("downstream.mirrors.PAUSE", 0)
+        pause.start()
+        self.addCleanup(pause.stop)
+
+    @staticmethod
+    def git(*arguments):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                        "-c", "tag.gpgsign=false", *map(str, arguments)], check=True)
+
+    @staticmethod
+    def set_age(path, seconds):
+        (path / STAMP).touch()
+        then = (path / STAMP).stat().st_mtime - seconds
+        os.utime(path / STAMP, (then, then))
+
+    def commit(self, name, tag=None):
+        origin = self.store.folder("origins") / name
+        self.git("-C", origin, "commit", "--quiet", "--allow-empty", "-m", "x")
+        if tag:
+            self.git("-C", origin, "tag", tag)
+
+    def has(self, name, tag):
+        try:
+            return bool(self.mirrors.commit(self.mirrors.path("github.com", "o", name), tag))
+        except Problem:
+            return False
+
+    def renew(self, *projects):
+        self.mirrors.renew(self.mirrors.old(projects))
+
+    def test_a_dependency_gets_what_is_new(self):
+        self.commit("dependency", "v2")
+        self.commit("other", "v2")
+        self.assertFalse(self.has("dependency", "v2"))
+        self.renew(self.project)
+        self.assertTrue(self.has("dependency", "v2"))
+        self.assertFalse(self.has("other", "v2"))
+
+    def test_a_project_that_never_loaded_can_need_any(self):
+        self.commit("other", "v2")
+        self.renew(Project("Q", "github://o/q:main/src", "Q", []))
+        self.assertTrue(self.has("other", "v2"))
+
+    def test_a_young_mirror_is_left_alone(self):
+        self.commit("dependency", "v2")
+        self.set_age(self.mirrors.path("github.com", "o", "dependency"), 60)
+        self.renew(self.project)
+        self.assertFalse(self.has("dependency", "v2"))
+
+    def test_nothing_moves_during_a_comparison(self):
+        self.commit("dependency", "v2")
+        with Mirrors(self.store).steady():
+            self.renew(self.project)
+        self.assertFalse(self.has("dependency", "v2"))
+        self.assertIn("another comparison uses them", self.said[0])
+
+    def test_a_repository_that_is_gone_stops_nothing(self):
+        (self.store.folder("origins") / "project").rename(self.store.folder("origins") / "moved")
+        self.commit("dependency", "v2")
+        self.renew(self.project)
+        self.assertTrue(self.has("dependency", "v2"))
+        self.assertIn("o/project stays as it is", self.said[1])
+
+    def test_what_two_loads_took_is_remembered(self):
+        self.mirrors.remember(self.project, ["/mirrors/github.com/o/other.git"])
+        self.assertEqual([p.stem for p in self.mirrors.old([self.project])], ["dependency", "other", "project"])
+
+
 class BuildsTest(WithStore):
 
     def setUp(self):
@@ -94,6 +183,72 @@ class BuildsTest(WithStore):
         folder = self.store.folder("images", "x")
         (folder / "pharo.version").write_text("150")
         self.assertEqual(series_of(folder), "15")
+
+
+class AddressTest(WithStore):
+    """A server on this machine, whose files can change."""
+
+    def setUp(self):
+        super().setUp()
+        self.files, self.sent = {}, []
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                contents, tag = test.files[self.path]
+                same = tag and self.headers["If-None-Match"] == tag
+                self.send_response(304 if same else 200)
+                if tag:
+                    self.send_header("ETag", tag)
+                self.end_headers()
+                if not same:
+                    test.sent.append(self.path)
+                    self.wfile.write(contents)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.address = f"http://127.0.0.1:{server.server_port}"
+
+    @staticmethod
+    def archive(text):
+        made = io.BytesIO()
+        with zipfile.ZipFile(made, "w") as contents:
+            contents.writestr("Pharo.image", text)
+            contents.writestr("pharo.version", "150")
+        return made.getvalue()
+
+    def image(self, path):
+        image = Builds(self.store).resolve(self.address + path)
+        return image, (image.folder / "Pharo.image").read_text()
+
+    def test_two_addresses_with_one_file_name(self):
+        self.files = {"/a/new.zip": (self.archive("a"), '"1"'), "/b/new.zip": (self.archive("b"), '"1"')}
+        (first, a), (second, b) = self.image("/a/new.zip"), self.image("/b/new.zip")
+        self.assertEqual((a, b), ("a", "b"))
+        self.assertNotEqual(first.key, second.key)
+        self.assertEqual(first.label, "new")
+
+    def test_a_file_that_changes(self):
+        self.files = {"/new.zip": (self.archive("a"), '"1"')}
+        first, _ = self.image("/new.zip")
+        self.assertEqual(self.image("/new.zip")[0], first)
+        self.assertEqual(self.sent, ["/new.zip"])
+        self.files = {"/new.zip": (self.archive("b"), '"2"')}
+        second, text = self.image("/new.zip")
+        self.assertEqual(text, "b")
+        self.assertNotEqual(first.as_json(), second.as_json())
+
+    def test_a_server_that_gives_no_version_sends_the_file_again(self):
+        self.files = {"/new": (b"a", None)}
+        target = self.store.root / "new"
+        download_latest(self.store, self.address + "/new", target)
+        self.files = {"/new": (b"b", None)}
+        self.assertEqual(download_latest(self.store, self.address + "/new", target).read_text(), "b")
 
 
 class FetchTest(WithStore):
@@ -153,6 +308,20 @@ class ReadJournalTest(unittest.TestCase):
                 outcome, ended_by, made = self.read([{"event": "start", "test": "A"}], **end)
                 self.assertEqual((ended_by, made["tests"]["A"]["result"]), ("A", name))
 
+    def test_a_resource_that_fails_is_an_error_of_the_tests_that_need_it(self):
+        failed = {"event": "suite-error", "test": "A", "class": "TestFailure", "text": "no server", "stack": []}
+        _, _, made = self.read([{"event": "suite", "tests": ["A>>#a", "A>>#b"]}, dict(failed), {"event": "suite", "tests": ["B>>#a"]},
+                                {"event": "start", "test": "B>>#a"}, {"event": "end", "test": "B>>#a", "result": "passed"},
+                                {**failed, "test": "B"}, {"event": "finished"}])
+        self.assertEqual({name: t["result"] for name, t in made["tests"].items()},
+                         {"A>>#a": "error", "A>>#b": "error", "B>>#a": "passed", "B (suite)": "error"})
+        self.assertEqual(made["tests"]["A>>#b"]["text"], "no server")
+
+    def test_a_resource_that_ends_the_image(self):
+        """The tests that need it are not run again, so the classes after it get their turn."""
+        _, ended_by, made = self.read([{"event": "suite", "tests": ["A>>#a", "A>>#b"]}], hang=True, code=137)
+        self.assertEqual((ended_by, {t["result"] for t in made["tests"].values()}, len(made["tests"])), ("A>>#a", {"hang"}, 2))
+
     def test_a_run_that_takes_too_long(self):
         outcome, ended_by, made = self.read([{"event": "start", "test": "A"}], slow=True, code=137)
         self.assertEqual((outcome, ended_by, made["tests"]), ("too-slow", None, {}))
@@ -180,6 +349,87 @@ class ReadJournalTest(unittest.TestCase):
         self.assertEqual(version_line("something"), "something")
 
 
+class FakeSandbox:
+    """`prints(step)` answers what an image prints, and the code it ends with."""
+
+    def __init__(self, prints):
+        self.prints = prints
+        self.started = []
+
+    def start(self, image, work, arguments, output, keep="", display=False):
+        self.started.append({"files": sorted(p.name for p in work.iterdir()), "added": (work / "added.st").read_text()})
+        text, code = self.prints(len(self.started))
+        output.write(text.encode())
+        if keep and not code:
+            (work / keep).write_text("")
+        return SimpleNamespace(process=SimpleNamespace(wait=lambda limit: None), code=code)
+
+    def finish(self, started):
+        return started.code, False
+
+    def path(self, work, name):
+        return f"/work/{name}"
+
+
+class RunScriptTest(WithStore):
+
+    MISSING = "failed to resolve path '/mirrors/github.com/o/more': No such file"
+
+    def run_script(self, prints, files=()):
+        self.sandbox = FakeSandbox(prints)
+        self.asked = []
+        mirrors = Mirrors(self.store, lambda _: None)
+
+        def clone(url, path):
+            self.asked.append(url)
+            if "gone" in url:
+                raise Problem("git clone fails")
+            path.mkdir(parents=True)
+        mirrors.clone = clone
+        runner = Runner(self.store, self.sandbox, mirrors, log=lambda _: None)
+        script = self.store.root / "x.st"
+        script.write_text("pharo --headless Pharo.image st --save --quit x.st")
+        image = Image("15-171", "new", self.store.root, "15", file="Pharo.image")
+        return runner.run_script(image, Project("P", "github://o/p:main", "P", [], files=list(files)), script)
+
+    def test_a_repository_that_only_the_script_needs_is_fetched(self):
+        answer = self.run_script(lambda step: {1: (self.MISSING, 1), 2: ("", 0), 3: ("failed", 1)}[step])
+        self.assertEqual(answer, (True, 1))
+        self.assertEqual(self.asked, ["https://github.com/o/more.git"])
+        self.assertEqual((self.store.root / "x-15-171.txt").read_text(), "failed")
+
+    def test_a_script_that_cannot_load(self):
+        self.assertEqual(self.run_script(lambda _: ("an error", 1)), (False, 1))
+        self.assertEqual(self.run_script(lambda _: (self.MISSING.replace("more", "gone"), 1)), (False, 1))
+
+    def test_a_file_that_the_project_would_download_is_put_in_its_place(self):
+        """The image has no network, so the host gives it the file."""
+        file = {"url": "https://x/font.ttf", "under": "clone/fonts", "to": "clone/fonts/font.ttf"}
+
+        def download(store, url, target):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("font")
+            return target
+        with mock.patch("downstream.runner.download", download):
+            self.assertEqual(self.run_script(lambda _: ("", 0), [file]), (True, 0))
+        for step in self.sandbox.started:
+            [name] = [n for n in step["files"] if n.endswith("font.ttf")]
+            self.assertIn(f"'/work/{name}' asFileReference copyTo: 'clone/fonts/font.ttf' asFileReference", step["added"])
+
+
+class ContainerTest(WithStore):
+
+    def test_no_image_gets_a_network(self):
+        vm = self.store.folder("vm")
+        (vm / "pharo").write_text("")
+        with mock.patch.object(Container, "build", return_value="c"), mock.patch("downstream.sandbox.subprocess.Popen") as started:
+            container = Container(self.store, "15", vm=vm)
+            with self.store.work_folder() as work:
+                container.launch(Image("k", "l", self.store.root, "15", file="Pharo.image"), work, ["st"], None, keep="x", display=True)
+        command = started.call_args[0][0]
+        self.assertEqual(command[command.index("--network") + 1], "none")
+
+
 class ScriptTest(unittest.TestCase):
 
     project = Project("Bloc", "github://pharo-graphics/Bloc:master/src", "Bloc", ["Bloc*"], groups=["Core"], commit="badee14273")
@@ -197,6 +447,11 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("github://pharo-graphics/Bloc:badee14273/src", text)
         self.assertIn("printString = 'FooTest>>#testBar'", text)
         self.assertIn("load: #( 'Core' )", text)
+
+    def test_script_of_an_inherited_test(self):
+        _, text = self.write({"kind": "test", "name": "FooTest(BarTest)>>#testBar", "error": error()})
+        self.assertIn("(Smalltalk globals at: #FooTest) buildSuite", text)
+        self.assertIn("printString = 'FooTest(BarTest)>>#testBar'", text)
 
     def test_a_test_that_fails_only_after_others(self):
         test = {"kind": "test", "name": "FooTest>>#testBar", "error": error()}
@@ -245,6 +500,12 @@ class ReportTest(unittest.TestCase):
         page = markdown(self.data(new=[found], groups=[group]))
         self.assertIn("**A guess: the change rewrites `A>>#b`.**", page)
         self.assertIn("0/5 without the change, 5/5 with it", page)
+        for checked, said in (({"without": 0, "with": 1, "loads": True, "shows": True}, "which fails in a stock image with the change"),
+                              ({"without": 1, "with": 1, "loads": False, "shows": False}, "was **not** checked: the project does not load"),
+                              ({"without": 1, "with": 1, "loads": True, "shows": False}, "fails in a stock image without the change too"),
+                              ({"without": 0, "with": 0, "loads": True, "shows": False}, "does **not** show it")):
+            with self.subTest(said):
+                self.assertIn(said, markdown(self.data(new=[found], groups=[{**group, "scriptChecked": checked}])))
 
     def test_a_project_that_was_not_compared_is_named(self):
         data = self.data()
