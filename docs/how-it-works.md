@@ -16,9 +16,9 @@ Tests run in the order of their names, one class after the other. One broken res
 
 In a container, an image never talks to GitHub. Git rewrites the address of a repository to its mirror. When a load asks for a repository that has no mirror yet, the host clones it, and the load starts again. So the first run of a project is slow.
 
-Before a comparison, the tool brings the mirrors that its projects load from up to date, when they are older than a day. It writes down which ones a project needs when the project loads. For a project that never loaded, it takes all mirrors. A project can also need an old mirror that nobody expected, and a load that fails can have an old mirror as its reason. The tool then brings these mirrors up to date when the other projects are done, and compares the project again. While another comparison runs, no mirror changes, and the tool says so.
+Before a comparison, the tool brings the mirrors that its projects load from up to date, when they are older than a day. It writes down which ones a project needs when the project loads. For a project that never loaded, it takes all mirrors. A project can also need an old mirror that nobody expected, and a load that fails can have an old mirror as its reason. The tool then brings these mirrors up to date when the other projects are done. If one of them changed, the project loads again. If not, the comparison goes on with the first runs. While another comparison runs, no mirror changes, and the tool says so. A mirror also stays as it is when its repository is gone or does not answer. The tool tries each mirror once in a comparison.
 
-So a dependency is at most one day older than its repository, also when the project itself is loaded at an old commit. An old commit of a project can therefore fail because a dependency has moved on. It then fails on both sides, and is not news.
+So a dependency is normally at most one day older than its repository, also when the project itself is loaded at an old commit. An old commit of a project can therefore fail because a dependency has moved on. It then fails on both sides, and is not news.
 
 ## Projects that Pharo contains
 
@@ -40,5 +40,7 @@ A run becomes a set of facts: a test passes, a background process stops with thi
 ## What is kept
 
 Downloads, mirrors, unpacked and prepared images stay in `~/.cache/pharo-downstream`, or in the folder that `DOWNSTREAM_HOME` or `--home` names. The tool downloads one thing at a time. You can delete this folder at any time, when no run is active.
+
+A download that stops in the middle is not kept, and begins again. When a server does not give a file, a list of builds or the image of a pull request any more, the tool takes what it downloaded the last time, and says so. This matters for pull requests, because Jenkins deletes old images.
 
 Results go to `downstream-reports/`, one folder for each comparison: `report.md`, `report.json`, `scripts/`, and one file for each finished project. The same command in the same place goes on where the last one stopped, with the same commits. An image that you give as a file or an address is known by its contents: when they change, it is another comparison, in another folder. The tool asks an address for a newer file each time. To start again, delete the folder or give another one with `--out`.

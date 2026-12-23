@@ -1,7 +1,7 @@
 """The list of projects, as data in `projects/`."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
 
 from .store import REPOSITORY, Problem, read_json
@@ -57,12 +57,23 @@ class Project:
 
 
 def read_project(path):
-    data = read_json(path)
-    unknown = set(data) - set(Project.__dataclass_fields__)
+    try:
+        data = read_json(path)
+    except OSError as error:
+        raise Problem(f"cannot read the project file {path}: {error.strerror}") from error
+    except ValueError as error:
+        raise Problem(f"{path} is not valid JSON: {error}") from error
+    if not isinstance(data, dict):
+        raise Problem(f"{path} is not a project: it must be a JSON object")
+    data = {"name": path.stem, **data}
+    unknown = set(data) - {f.name for f in fields(Project)}
     if unknown:
         raise Problem(f"{path} has unknown keys: {', '.join(sorted(unknown))}")
-    project = Project(name=data.pop("name", path.stem), **data)
-    if not ADDRESS.fullmatch(project.repository):
+    missing = [f.name for f in fields(Project) if f.default is MISSING and f.default_factory is MISSING and f.name not in data]
+    if missing:
+        raise Problem(f"{path} lacks {', '.join(missing)}")
+    project = Project(**data)
+    if not ADDRESS.fullmatch(str(project.repository)):
         raise Problem(f"{path}: {project.repository} is not an address such as github://owner/name:branch/src")
     return project
 

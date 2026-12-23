@@ -77,7 +77,7 @@ class RepeatTest(unittest.TestCase):
 class OldMirrorTest(unittest.TestCase):
     """A project whose load takes, or can have needed, a mirror that nobody brought up to date."""
 
-    def run_with(self, loads, refresh=True):
+    def run_with(self, loads, refresh=True, changed=("dependency",)):
         """Answer what happened, in order. `loads(up to date)` says whether the project loads."""
         said = []
         state = {"old": ["dependency"]}
@@ -86,7 +86,7 @@ class OldMirrorTest(unittest.TestCase):
             mirrors = SimpleNamespace(
                 ensure=lambda *_: None, commit=lambda *_: "c", steady=contextlib.nullcontext,
                 old=lambda projects=None: [] if projects and not said else state["old"],
-                renew=lambda paths: paths and (said.append(f"renew {paths[0]}"), state.update(old=[])))
+                renew=lambda paths: paths and (said.append(f"renew {paths[0]}"), state.update(old=[]), set(changed))[-1])
 
             def prepare(self, image):
                 pass
@@ -102,6 +102,7 @@ class OldMirrorTest(unittest.TestCase):
             images = [Image(label, label, Path(folder), "15") for label in ("a", "a")]
             made = Comparison(runner, *images, Path(folder) / "out", log=lambda _: None)
             [result] = made.run(made.open([(Project("P", "github://o/p:main", "P", []), None)], refresh=refresh))
+            self.assertEqual(runner.store.abandoned() + list(runner.store.folder("work").iterdir()), [])
         return said, result["counts"]["with"]["outcome"]
 
     def test_it_is_compared_again_with_new_mirrors(self):
@@ -109,6 +110,11 @@ class OldMirrorTest(unittest.TestCase):
         self.assertEqual(self.run_with(lambda new: True), ([*both, "renew dependency", *both], "completed"))
         self.assertEqual(self.run_with(lambda new: new), ([*both, "renew dependency", *both], "completed"))
         self.assertEqual(self.run_with(lambda new: False), ([*both, "renew dependency", *both], "load-error"))
+
+    def test_the_first_runs_count_when_no_mirror_changes(self):
+        """Its repository is gone, the machine is offline, another comparison uses it, or it has nothing new."""
+        for loads, outcome in ((True, "completed"), (False, "load-error")):
+            self.assertEqual(self.run_with(lambda new: loads, changed=()), (["load a", "load a", "renew dependency"], outcome))
 
     def test_not_when_the_mirrors_must_stay(self):
         self.assertEqual(self.run_with(lambda new: new, refresh=False), (["load a", "load a"], "load-error"))

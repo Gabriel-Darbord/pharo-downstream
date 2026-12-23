@@ -62,7 +62,8 @@ class Sandbox:
     def fetch_vm(self):
         """One VM for both images: the stable one of the newest Pharo that is compared."""
         url = VM_URL.format(series=self.series, system=self.system)
-        archive = download(self.store, url, self.store.folder("downloads") / f"vm-{self.series}-{self.system}.zip")
+        archive = download(self.store, url, self.store.folder("downloads") / f"vm-{self.series}-{self.system}.zip",
+                           zipfile.is_zipfile)
         folder = self.store.folder("vms") / f"{self.series}-{self.system}"
         with self.store.lock(f"vm-{folder.name}"):
             if not folder.exists():

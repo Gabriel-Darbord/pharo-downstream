@@ -1,6 +1,6 @@
 """Downloads, one at a time and never twice."""
 
-import contextlib
+import http.client
 import http.cookiejar
 import json
 import shutil
@@ -11,31 +11,40 @@ import urllib.request
 from .store import Problem, read_json, write_json
 
 AGENT = "pharo-downstream"
+PAUSE = 5
 BUSY_PAUSE = 30
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
 
-def open_url(url, tries=3, headers=()):
-    """Open an address. Answer None when `headers` ask for a newer version and there is none."""
+class Cut(OSError):
+    """The server stopped before the end of a file."""
+
+
+def request(url, read, headers=(), tries=3):
+    """Open an address and answer what `read` makes of it. A transfer that stops in the middle begins again.
+
+    Answer None when `headers` ask for a newer version and there is none.
+    """
     for attempt in range(tries):
+        time.sleep(PAUSE * attempt)
         try:
-            return OPENER.open(urllib.request.Request(url, headers={"User-Agent": AGENT, **dict(headers)}), timeout=60)
+            with OPENER.open(urllib.request.Request(url, headers={"User-Agent": AGENT, **dict(headers)}), timeout=60) as answer:
+                return read(answer)
         except urllib.error.HTTPError as error:
+            error.close()
             if error.code == 304:
-                error.close()
                 return None
             if error.code in (403, 404, 410):
                 raise Problem(f"{url} answers {error.code}") from error
             last = error
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             last = error
-        time.sleep(5 * (attempt + 1))
     raise Problem(f"cannot read {url}: {last}")
 
 
-def read_url(store, url, most=-1):
-    with store.lock("network"), open_url(url) as answer:
-        return answer.read(most)
+def read_url(store, url, most=None):
+    with store.lock("network"):
+        return request(url, lambda answer: answer.read(most))
 
 
 def read_json_url(store, url, tries=3, pause=BUSY_PAUSE):
@@ -50,37 +59,56 @@ def read_json_url(store, url, tries=3, pause=BUSY_PAUSE):
     raise Problem(f"{url} does not answer with data. The server may be busy, so try again later")
 
 
-def download(store, url, target):
-    """Answer the file, from the network only when it is not there yet."""
-    if target.exists():
-        return target
+def anything(_):
+    return True
+
+
+def download(store, url, target, whole=anything):
+    """Answer the file, from the network only when it is not there yet. `whole` says whether a file is a good one."""
     with store.lock("network"):
-        if target.exists():
-            return target
-        with open_url(url) as answer:
-            save(answer, target)
+        if not (target.exists() and whole(target)):
+            request(url, lambda answer: save(answer, url, target, whole))
     return target
 
 
-def save(answer, target):
+def save(answer, url, target, whole):
+    """Write what the server sends beside the file, and take its place only when it is complete."""
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
-    with open(partial, "wb") as out:
-        shutil.copyfileobj(answer, out)
-    partial.rename(target)
+    try:
+        with open(partial, "wb") as out:
+            shutil.copyfileobj(answer, out)
+        size, expected = partial.stat().st_size, answer.headers["Content-Length"]
+        if expected and size != int(expected):
+            raise Cut(f"only {size} of {expected} bytes came")
+        if not whole(partial):
+            raise Problem(f"what {url} gives is not the file that is needed, or not all of it")
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 VERSION = {"ETag": "If-None-Match", "Last-Modified": "If-Modified-Since"}
 
 
-def download_latest(store, url, target):
-    """Answer the file as the address has it now. The server is asked each time, and sends only a file that changed."""
+def download_latest(store, url, target, whole=anything, log=print):
+    """Answer the file as the address has it now. The server is asked each time, and sends only a file that changed.
+
+    When the address gives nothing any more, the file of the last time is still good.
+    """
     known = target.with_name(target.name + ".version.json")
+
+    def read(answer):
+        save(answer, url, target, whole)
+        write_json(known, {ask: answer.headers[name] for name, ask in VERSION.items() if answer.headers[name]})
+
     with store.lock("network"):
-        asked = read_json(known) if target.exists() and known.exists() else {}
-        answer = open_url(url, headers=asked)
-        if answer:
-            with contextlib.closing(answer):
-                save(answer, target)
-                write_json(known, {ask: answer.headers[name] for name, ask in VERSION.items() if answer.headers[name]})
+        kept = target.exists() and whole(target)
+        try:
+            request(url, read, headers=read_json(known) if kept and known.exists() else {})
+        except Problem as problem:
+            if not kept:
+                raise
+            day = time.strftime("%Y-%m-%d %H:%M", time.localtime(target.stat().st_mtime))
+            log(f"{problem}. Taking the file that was downloaded on {day}")
     return target

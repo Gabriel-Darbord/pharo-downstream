@@ -3,12 +3,12 @@
 import hashlib
 import re
 import time
-import zipfile
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from zipfile import ZipFile, is_zipfile
 
 from .fetch import download, download_latest, read_json_url, read_url
-from .store import Problem, digest_of_files
+from .store import Problem, digest_of_files, read_json, write_json
 
 FILES = "https://files.pharo.org"
 JENKINS = "https://ci.inria.fr/pharo-ci-jenkins2/job/Test%20pending%20pull%20request%20and%20branch%20Pipeline/job"
@@ -47,8 +47,9 @@ class Image:
 
 
 class Builds:
-    def __init__(self, store, series="15"):
+    def __init__(self, store, series="15", log=print):
         self.store = store
+        self.log = log
         self.series = str(series).split(".")[0]
 
     def listing(self, series=None):
@@ -57,10 +58,16 @@ class Builds:
         url = f"{FILES}/image/{series}0/"
         cached = self.store.folder("listings") / f"{series}.html"
         if not cached.exists() or time.time() - cached.stat().st_mtime > LISTING_AGE:
-            cached.write_bytes(read_url(self.store, url))
+            try:
+                page = read_url(self.store, url)
+                if not BUILD_FILE.search(page.decode(errors="replace")):
+                    raise Problem(f"{url} lists no build")
+                cached.write_bytes(page)
+            except Problem as problem:
+                if not cached.exists():
+                    raise
+                self.log(f"{problem}. Taking the list of last time")
         found = {int(n): (sha, url + name) for name, n, sha in BUILD_FILE.findall(cached.read_text(errors="replace"))}
-        if not found:
-            raise Problem(f"{url} lists no build")
         return dict(sorted(found.items()))
 
     def between(self, first, last, series=None):
@@ -96,7 +103,7 @@ class Builds:
             near = ", ".join(map(str, sorted(listing, key=lambda n: abs(n - number))[:4]))
             raise Problem(f"Pharo {series} has no build {number}. The nearest ones are {near}")
         commit, url = listing[number]
-        archive = download(self.store, url, self.store.folder("downloads") / url.rsplit("/", 1)[1])
+        archive = download(self.store, url, self.store.folder("downloads") / url.rsplit("/", 1)[1], is_zipfile)
         folder = self.unpack(archive, f"{series}-{number}")
         return Image(f"{series}-{number}", f"Pharo {series} build {number}", folder, series, commit, number, url)
 
@@ -104,9 +111,11 @@ class Builds:
         """Two addresses can end in one name, and the file of an address can change."""
         name = url.split("?")[0].rstrip("/").rsplit("/", 1)[1]
         folder = self.store.folder("downloads", "addresses", hashlib.sha256(url.encode()).hexdigest()[:16])
-        return self.from_zip(download_latest(self.store, url, folder / name), url)
+        return self.from_zip(download_latest(self.store, url, folder / name, is_zipfile, self.log), url)
 
     def from_zip(self, archive, url=""):
+        if not is_zipfile(archive):
+            raise Problem(f"{archive} is not a zip file, or not all of it")
         match = re.search(r"-64bit-([0-9a-f]{7,})\.zip$|sha\.([0-9a-f]+)\.", archive.name)
         with open(archive, "rb") as contents:
             digest = hashlib.file_digest(contents, "sha256").hexdigest()[:12]
@@ -123,12 +132,30 @@ class Builds:
         target = self.store.folder("images") / key
         with self.store.lock(f"image-{key}"):
             if not target.exists():
-                with self.store.new_folder(target) as building, zipfile.ZipFile(archive) as contents:
+                with self.store.new_folder(target) as building, ZipFile(archive) as contents:
                     contents.extractall(building)
         return target
 
     def pull_request(self, number):
         """Answer the images without and with a pull request of Pharo.
+
+        Jenkins deletes old images. A comparison can go on without them, with the images of the last time.
+        """
+        file = self.store.folder("listings") / f"PR-{number}.json"
+        try:
+            images = self.find_pull_request(number)
+        except Problem as problem:
+            kept = [Image(**{**known, "folder": Path(known["folder"]), "merged": tuple(known["merged"])})
+                    for known in (read_json(file) if file.exists() else [])]
+            if not kept or not all(image.folder.exists() for image in kept):
+                raise
+            self.log(f"{problem}. Taking the images of last time")
+            return tuple(kept)
+        write_json(file, [{**asdict(image), "folder": str(image.folder)} for image in images])
+        return images
+
+    def find_pull_request(self, number):
+        """Ask GitHub and Jenkins for the two images.
 
         A merged one has the build of its merge commit and the build before it. For an open one, Jenkins keeps an
         image for a while. The image without the change is the build of the commit that Jenkins merged it into.
@@ -159,7 +186,7 @@ class Builds:
                 if re.fullmatch(rf"Pharo{series}\.0-PR-64bit-[0-9a-f]+\.zip", artifact["fileName"]):
                     url = f"{job}/{build['number']}/artifact/{artifact['relativePath']}"
                     name = f"PR-{number}-{build['number']}-{artifact['fileName']}"
-                    archive = download(self.store, url, self.store.folder("downloads") / name)
+                    archive = download(self.store, url, self.store.folder("downloads") / name, is_zipfile)
                     log = read_url(self.store, f"{job}/{build['number']}/consoleText", LOG_HEAD).decode(errors="replace")
                     merged = MERGED.search(log)
                     with_change = replace(self.from_zip(archive, url), label=f"pull request {number}", merged=merged.groups() if merged else ())

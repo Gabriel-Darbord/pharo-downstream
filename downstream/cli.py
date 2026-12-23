@@ -117,12 +117,12 @@ def add_image_options(command):
 
 
 def compare_images(options):
-    builds = Builds(Store(options.home), options.pharo)
+    builds = Builds(Store(options.home), options.pharo, log)
     return run_comparison(options, builds.resolve(options.without), builds.resolve(options.with_))
 
 
 def compare_pull_request(options):
-    builds = Builds(Store(options.home), options.pharo)
+    builds = Builds(Store(options.home), options.pharo, log)
     return run_comparison(options, *builds.pull_request(options.number))
 
 
@@ -139,7 +139,7 @@ def run_comparison(options, without, with_change):
 
 
 def search_build(options):
-    builds = Builds(Store(options.home), options.pharo)
+    builds = Builds(Store(options.home), options.pharo, log)
     (series, first), (other, last) = (builds.number(name) for name in (options.first, options.last))
     if series != other:
         raise Problem("both builds must be of one version of Pharo")
@@ -169,7 +169,7 @@ def search_build(options):
 
 
 def run_in_one_image(options):
-    image = Builds(Store(options.home), options.pharo).resolve(options.image)
+    image = Builds(Store(options.home), options.pharo, log).resolve(options.image)
     runner = make_runner(options, image.series)
     folder = options.out or Path("downstream-reports") / f"run-{image.key}"
     chosen = choose(options.projects, options.all)

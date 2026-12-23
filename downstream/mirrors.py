@@ -33,6 +33,7 @@ class Mirrors:
         self.store = store
         self.log = log
         self.root = store.folder("mirrors")
+        self.tried = set()
 
     def path(self, host, owner, name):
         return self.root / host / owner / f"{name}.git"
@@ -60,29 +61,36 @@ class Mirrors:
         return self.store.shared("mirrors")
 
     def renew(self, paths):
-        """Bring mirrors up to date. Only before a comparison, never during one."""
+        """Bring mirrors up to date, and answer those that changed. Only before a comparison, never during one.
+
+        Each mirror is tried once. One whose repository is gone stays old, and is good as it is from then on.
+        """
+        changed = set()
         if not paths:
-            return
+            return changed
+        self.tried.update(paths)
         with self.store.alone("mirrors") as alone:
             if not alone:
                 self.log("the mirrors stay as they are, because another comparison uses them")
-                return
+                return changed
             self.log(f"mirrors to bring up to date: {len(paths)}")
             for path in paths:
                 try:
-                    self.refresh(path)
+                    if self.refresh(path):
+                        changed.add(path)
                 except Problem as problem:
                     self.log(f"{path.parent.name}/{path.stem} stays as it is: {problem}")
+        return changed
 
     def old(self, projects=None):
         """Answer the mirrors older than a day: the ones that these projects took in an earlier load, or all of them.
 
-        A project that never loaded can need any.
+        A project that never loaded can need any. The mirrors that this command tried to renew do not count.
         """
         found = set(self.root.glob("*/*/*.git"))
         if projects is not None and all(self.memory(project).exists() for project in projects):
             found &= {self.path(*names) for project in projects for names in read_json(self.memory(project))}
-        return sorted(path for path in found if self.is_old(path))
+        return sorted(path for path in found - self.tried if self.is_old(path))
 
     def memory(self, project):
         name = hashlib.sha256(f"{project.repository} {project.baseline}".encode()).hexdigest()[:16]
@@ -103,10 +111,16 @@ class Mirrors:
         return time.time() - last >= AGE and bool(git("-C", path, "config", "remote.origin.url", check=False))
 
     def refresh(self, path):
+        """Fetch, and answer whether a branch or a tag is not the same as before."""
+        def names():
+            return git("-C", path, "for-each-ref", "refs/heads", "refs/tags")
+
         with self.store.lock("network"):
+            before = names()
             git("-C", path, "fetch", "--quiet", "--prune", "origin")
             (path / STAMP).touch()
             time.sleep(PAUSE)
+            return names() != before
 
     def commit(self, path, name=None):
         """Answer the full commit for a branch, a tag or a short commit; for None, of the default branch."""

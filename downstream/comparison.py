@@ -1,5 +1,6 @@
 """One comparison: every project on both sides, with repeats, causes and scripts. It can stop and go on."""
 
+import contextlib
 import json
 import shutil
 import threading
@@ -23,7 +24,13 @@ KEPT = ("name", "kind", "without", "with", "error")
 
 
 class OldMirrors(Exception):
-    """A project loaded from mirrors that must be brought up to date first."""
+    """A project loaded from mirrors that must be brought up to date first. It holds them, and the first runs."""
+
+    def __init__(self, mirrors, work, runs):
+        super().__init__()
+        self.mirrors = mirrors
+        self.work = work
+        self.runs = runs
 
 
 class Comparison:
@@ -39,7 +46,8 @@ class Comparison:
         self.log = log
         self.catalogue_lock = threading.Lock()
         self.refresh = False
-        self.old_mirrors = {}
+        self.waiting = {}
+        self.changed = set()
 
     @property
     def settings(self):
@@ -58,7 +66,7 @@ class Comparison:
         self.refresh = refresh
         if refresh:
             mirrors = self.runner.mirrors
-            mirrors.renew(mirrors.old([project for project, _ in chosen if project.name not in commits]))
+            mirrors.renew(mirrors.old([project for project, _ in chosen if not self.result_file(project).exists()]))
         for project, commit in chosen:
             known = commits.get(project.name)
             if commit and known and not known.startswith(commit):
@@ -72,14 +80,19 @@ class Comparison:
 
     def run(self, projects):
         """Compare every project that has no result yet. Answer all the results, in the order of the projects."""
-        with self.runner.mirrors.steady():
-            self.run_all(projects)
-        if self.old_mirrors:
-            # Mirrors move only when no image loads, so these projects waited until the others were done.
-            self.runner.mirrors.renew(sorted(set().union(*self.old_mirrors.values())))
-            self.refresh = False
-            with self.runner.mirrors.steady():
+        mirrors = self.runner.mirrors
+        try:
+            with mirrors.steady():
                 self.run_all(projects)
+            if self.waiting:
+                # Mirrors move only when no image loads, so these projects waited until the others were done.
+                self.changed = mirrors.renew(sorted(set().union(*(found.mirrors for found, _ in self.waiting.values()))))
+                self.refresh = False
+                with mirrors.steady():
+                    self.run_all(projects)
+        finally:
+            for _, folder in self.waiting.values():
+                folder.close()
         return [read_json(self.result_file(p)) for p in projects if self.result_file(p).exists()]
 
     def run_all(self, projects):
@@ -110,12 +123,10 @@ class Comparison:
             result["skipped"] = f"does not support Pharo {' and '.join(sorted(set(series)))}"
         else:
             try:
-                with self.store.work_folder() as work:
-                    result.update(self.compare_in(project, work))
-            except OldMirrors as found:
-                self.old_mirrors[project.name] = found.args[0]
-                self.log(f"{project.name}: waits, because it needs mirrors older than a day: {len(found.args[0])}")
-                return
+                found = self.compare_or_wait(project)
+                if found is None:
+                    return
+                result.update(found)
             except Problem as problem:
                 if self.runner.sandbox.stopping:
                     raise
@@ -124,14 +135,29 @@ class Comparison:
         write_json(self.result_file(project), result)
         self.log(f"{project.name}: {one_line(result)} ({result['seconds']} s)")
 
+    def compare_or_wait(self, project):
+        """Answer the comparison, or None when the project must wait for its mirrors. It then keeps its folder."""
+        old, folders = self.waiting.pop(project.name, (None, contextlib.ExitStack()))
+        with folders:
+            if old and not self.changed.intersection(old.mirrors):
+                return self.compare_in(project, old.work, old.runs)
+            work = folders.enter_context(self.store.work_folder())
+            try:
+                return self.compare_in(project, work)
+            except OldMirrors as found:
+                self.waiting[project.name] = found, folders.pop_all()
+                self.log(f"{project.name}: waits, because it needs mirrors older than a day: {len(found.mirrors)}")
+
     # The runs
 
-    def compare_in(self, project, work):
-        self.log(f"{project.name}: loading on both sides")
-        first = self.together(lambda side: self.fresh(project, side, work), (0, 1))
+    def compare_in(self, project, work, first=None):
+        """Compare in the folder `work`. `first` holds the first runs, when the project had to wait after them."""
+        if not first:
+            self.log(f"{project.name}: loading on both sides")
+            first = self.together(lambda side: self.fresh(project, side, work), (0, 1))
+            self.check_mirrors(project, work, first)
         records = [[first[0][0]], [first[1][0]]]
         loaded = [first[0][1], first[1][1]]
-        self.check_mirrors(project, loaded)
         verdict = compare(*records)
         if verdict["new"] or verdict["repaired"]:
             self.log(f"{project.name}: {len(verdict['new'])} new, {len(verdict['repaired'])} repaired; repeating")
@@ -158,14 +184,16 @@ class Comparison:
                 result["used"] = {"failed": str(problem)}
         return result
 
-    def check_mirrors(self, project, loaded):
+    def check_mirrors(self, project, work, first):
         """Stop when the project took a mirror that was not brought up to date, because nobody knew that it needs it.
 
-        A load that fails does not say what it needs. An old mirror can be the reason, so then all of them count.
+        A load that fails does not say what it needs. An old mirror can be the reason, so then all of them count. The
+        first runs are kept: when no mirror changes in the end, they are as good as new ones.
         """
-        old = self.runner.mirrors.old([project] if all(loaded) else None) if self.refresh else []
-        if old:
-            raise OldMirrors(old)
+        if self.refresh:
+            old = self.runner.mirrors.old([project] if all(image for _, image in first) else None)
+            if old:
+                raise OldMirrors(old, work, first)
 
     def compare_used(self, project, work, records, loaded):
         """Load the change in the image that holds the project, and compare it with the new image that has both."""

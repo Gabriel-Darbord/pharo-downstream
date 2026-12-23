@@ -164,6 +164,13 @@ class RenewTest(WithStore):
         self.renew(self.project)
         self.assertTrue(self.has("dependency", "v2"))
         self.assertIn("o/project stays as it is", self.said[1])
+        self.assertTrue(self.mirrors.is_old(self.mirrors.path("github.com", "o", "project")))
+        self.assertEqual(self.mirrors.old([self.project]), [], "one command tries it once")
+
+    def test_it_says_which_mirrors_changed(self):
+        self.commit("dependency", "v2")
+        changed = self.mirrors.renew(self.mirrors.old([self.project]))
+        self.assertEqual([path.stem for path in changed], ["dependency"])
 
     def test_what_two_loads_took_is_remembered(self):
         self.mirrors.remember(self.project, ["/mirrors/github.com/o/other.git"])
@@ -197,20 +204,29 @@ class AddressTest(WithStore):
 
     def setUp(self):
         super().setUp()
-        self.files, self.sent = {}, []
+        self.files, self.sent, self.said = {}, [], []
+        self.cut = 0
+        pause = mock.patch("downstream.fetch.PAUSE", 0)
+        pause.start()
+        self.addCleanup(pause.stop)
         test = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path not in test.files:
+                    return self.send_error(404)
                 contents, tag = test.files[self.path]
                 same = tag and self.headers["If-None-Match"] == tag
                 self.send_response(304 if same else 200)
                 if tag:
                     self.send_header("ETag", tag)
+                if not same:
+                    self.send_header("Content-Length", str(len(contents)))
                 self.end_headers()
                 if not same:
                     test.sent.append(self.path)
-                    self.wfile.write(contents)
+                    test.cut -= 1
+                    self.wfile.write(contents[:len(contents) // 2] if test.cut >= 0 else contents)
 
             def log_message(self, *_):
                 pass
@@ -230,7 +246,7 @@ class AddressTest(WithStore):
         return made.getvalue()
 
     def image(self, path):
-        image = Builds(self.store).resolve(self.address + path)
+        image = Builds(self.store, log=self.said.append).resolve(self.address + path)
         return image, (image.folder / "Pharo.image").read_text()
 
     def test_two_addresses_with_one_file_name(self):
@@ -256,6 +272,103 @@ class AddressTest(WithStore):
         download_latest(self.store, self.address + "/new", target)
         self.files = {"/new": (b"b", None)}
         self.assertEqual(download_latest(self.store, self.address + "/new", target).read_text(), "b")
+
+
+    def test_a_file_that_is_cut_is_asked_again(self):
+        self.files = {"/new.zip": (self.archive("a"), '"1"')}
+        self.cut = 2
+        self.assertEqual(self.image("/new.zip")[1], "a")
+        self.assertEqual(len(self.sent), 3)
+
+    def test_a_file_that_stays_cut_is_not_kept(self):
+        self.files = {"/new.zip": (self.archive("a"), '"1"')}
+        self.cut = 3
+        with self.assertRaisesRegex(Problem, "only .* bytes came"):
+            self.image("/new.zip")
+        self.assertEqual([p for p in self.store.folder("downloads").rglob("*") if p.is_file()], [])
+        self.assertEqual(self.image("/new.zip")[1], "a")
+
+    def test_a_cut_file_of_an_earlier_version_is_replaced(self):
+        """It kept such a file, with the version that the server gave for the whole one."""
+        self.files = {"/new.zip": (self.archive("a"), '"1"')}
+        self.image("/new.zip")
+        [kept] = self.store.folder("downloads").rglob("new.zip")
+        kept.write_bytes(self.archive("a")[:50])
+        self.assertEqual(self.image("/new.zip")[1], "a")
+        self.assertEqual(len(self.sent), 2)
+
+    def test_a_cut_build_is_asked_again(self):
+        name = "Pharo15.0-SNAPSHOT.build.170.sha.59c7b44.arch.64bit.zip"
+        self.files = {"/image/150/": (f'<a href="{name}">'.encode(), None), f"/image/150/{name}": (self.archive("a"), None)}
+        with mock.patch("downstream.builds.FILES", self.address):
+            builds = Builds(self.store)
+            builds.listing()
+            self.cut = 3
+            with self.assertRaisesRegex(Problem, "bytes came"):
+                builds.build(170)
+            self.assertEqual((builds.build(170).folder / "Pharo.image").read_text(), "a")
+
+    def test_a_page_in_place_of_an_image(self):
+        self.files = {"/new.zip": (b"<h1>Log in</h1>", None)}
+        with self.assertRaisesRegex(Problem, "not the file that is needed"):
+            self.image("/new.zip")
+        self.files = {"/new.zip": (self.archive("a"), None)}
+        first, _ = self.image("/new.zip")
+        self.files = {"/new.zip": (b"<h1>Log in</h1>", None)}
+        self.assertEqual(self.image("/new.zip")[0], first)
+
+    def test_an_address_that_is_gone_gives_the_file_of_last_time(self):
+        self.files = {"/new.zip": (self.archive("a"), '"1"')}
+        first, _ = self.image("/new.zip")
+        self.files = {}
+        self.assertEqual(self.image("/new.zip")[0], first)
+        self.assertRegex(self.said[0], "answers 404. Taking the file that was downloaded on ")
+        with self.assertRaisesRegex(Problem, "404"):
+            self.image("/other.zip")
+
+    def test_a_server_that_does_not_answer(self):
+        self.files = {"/new.zip": (self.archive("a"), '"1"')}
+        first, _ = self.image("/new.zip")
+        with mock.patch("downstream.fetch.OPENER.open", side_effect=ConnectionRefusedError("refused")):
+            self.assertEqual(self.image("/new.zip")[0], first)
+        self.assertIn("refused", self.said[0])
+
+    def test_a_file_that_is_no_zip(self):
+        path = self.store.root / "x.zip"
+        path.write_bytes(self.archive("a")[:50])
+        with self.assertRaisesRegex(Problem, "not a zip file"):
+            Builds(self.store).resolve(path)
+
+
+class LastTimeTest(WithStore):
+    """Going on when files.pharo.org, GitHub or Jenkins gives nothing any more."""
+
+    def setUp(self):
+        super().setUp()
+        self.said = []
+        self.builds = Builds(self.store, log=self.said.append)
+
+    def test_the_list_of_builds(self):
+        page = b'<a href="Pharo15.0-SNAPSHOT.build.170.sha.59c7b44.arch.64bit.zip">'
+        with mock.patch("downstream.builds.LISTING_AGE", -1):
+            with mock.patch("downstream.builds.read_url", return_value=b"<h1>Busy</h1>"), self.assertRaisesRegex(Problem, "no build"):
+                self.builds.listing()
+            for answer in ({"return_value": page}, {"side_effect": Problem("gone")}, {"return_value": b"<h1>Busy</h1>"}):
+                with mock.patch("downstream.builds.read_url", **answer):
+                    self.assertEqual(list(self.builds.listing()), [170])
+        self.assertEqual(len(self.said), 2)
+
+    def test_the_images_of_a_pull_request(self):
+        images = tuple(Image(key, key, self.store.folder("images", key), "15", merged=merged) for key, merged in (("a", ()), ("b", ("c", "d"))))
+        with mock.patch.object(self.builds, "find_pull_request", return_value=images):
+            self.assertEqual(self.builds.pull_request(7), images)
+        with mock.patch.object(self.builds, "find_pull_request", side_effect=Problem("Jenkins keeps no image")):
+            self.assertEqual(self.builds.pull_request(7), images)
+            self.assertIn("Jenkins keeps no image", self.said[0])
+            images[1].folder.rmdir()
+            for number in (7, 8):
+                with self.assertRaisesRegex(Problem, "Jenkins keeps no image"):
+                    self.builds.pull_request(number)
 
 
 class FetchTest(WithStore):
@@ -287,6 +400,18 @@ class ProjectsTest(unittest.TestCase):
         self.assertEqual(len(choose([], everything=True)), len(read_projects()))
         with self.assertRaises(Problem):
             choose(["Bloc"], everything=True)
+
+    def test_a_project_file_that_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "x.json"
+            with self.assertRaisesRegex(Problem, "cannot read the project file .*x.json: No such file"):
+                choose([str(file)])
+            for text, said in (("{", "not valid JSON"), ("\xff", "not valid JSON"), ("[]", "must be a JSON object"),
+                               ('{"tests": []}', "lacks repository, baseline"), ('{"colour": 1}', "unknown keys: colour"),
+                               ('{"repository": 1, "baseline": "X", "tests": []}', "1 is not an address")):
+                file.write_bytes(text.encode("latin-1"))
+                with self.subTest(text), self.assertRaisesRegex(Problem, said):
+                    choose([str(file)])
 
     def test_choice_with_a_commit(self):
         self.assertEqual([(p.name, c) for p, c in choose(["bloc@badee14273", "Toplo"])], [("Bloc", "badee14273"), ("Toplo", None)])
