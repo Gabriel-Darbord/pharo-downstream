@@ -1,0 +1,300 @@
+"""One comparison: every project on both sides, with repeats, causes and scripts. It can stop and go on."""
+
+import json
+import shutil
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from .compare import BAD, GOOD, compare, different_commits, facts
+from .explain import CONFIRMED, GUESS, LIKELY, UNKNOWN, Cause, Explainer
+from .imagediff import Catalogue, change_between
+from .runner import COMPLETED
+from .script import write_script
+from .store import Problem, read_json, read_json_lines, write_json
+
+MANY_GROUPS = 5
+MANY_SPIES = 3000
+MANY_PROBES = 3
+KEPT = ("name", "kind", "without", "with", "error")
+
+
+class Comparison:
+    def __init__(self, runner, image_a, image_b, folder, repeat=5, confirm=False, jobs=2, log=print):
+        self.runner = runner
+        self.store = runner.store
+        self.images = (image_a, image_b)
+        self.folder = folder
+        self.repeat = repeat
+        self.confirm = confirm
+        self.jobs = jobs
+        self.log = log
+        self.catalogue_lock = threading.Lock()
+
+    @property
+    def settings(self):
+        """What must be the same for a stopped comparison to go on."""
+        return {"without": self.images[0].as_json(), "with": self.images[1].as_json(), "repeat": self.repeat,
+                "confirm": self.confirm, "sandbox": self.runner.sandbox.kind}
+
+    def open(self, chosen, refresh=True):
+        """Lock the commits of the projects, or take those of the comparison that goes on."""
+        file = self.folder / "comparison.json"
+        old = read_json(file) if file.exists() else None
+        if old and old["settings"] != self.settings:
+            raise Problem(f"{self.folder} holds another comparison. Give another folder with --out, or delete it")
+        commits = dict(old["commits"]) if old else {}
+        projects = []
+        for project, commit in chosen:
+            known = commits.get(project.name)
+            if commit and known and not known.startswith(commit):
+                raise Problem(f"{self.folder} holds {project.name} at {known[:10]}. Give another folder with --out")
+            project.lock(self.runner.mirrors, known or commit, refresh=refresh and not known)
+            commits[project.name] = project.commit
+            projects.append(project)
+        write_json(file, {"settings": self.settings, "commits": commits,
+                          "started": old["started"] if old else time.strftime("%Y-%m-%d %H:%M")})
+        return projects
+
+    def run(self, projects):
+        """Compare every project that has no result yet. Answer all the results, in the order of the projects."""
+        for image in self.images:
+            self.runner.prepare(image)
+        todo = [p for p in projects if not self.result_file(p).exists()]
+        if len(todo) < len(projects):
+            self.log(f"{len(projects) - len(todo)} of {len(projects)} projects are done already")
+        pool = ThreadPoolExecutor(max(1, self.jobs))
+        try:
+            for project, future in [(p, pool.submit(self.compare_project, p)) for p in todo]:
+                future.result()
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            self.runner.sandbox.stop_all()
+            pool.shutdown()
+            raise
+        pool.shutdown()
+        return [read_json(self.result_file(p)) for p in projects if self.result_file(p).exists()]
+
+    def result_file(self, project):
+        return self.folder / "projects" / f"{project.name}.json"
+
+    def compare_project(self, project):
+        began = time.time()
+        series = [image.series for image in self.images]
+        result = {"project": project.name, "commit": project.commit, "web": project.web, "address": project.address}
+        if not all(project.supports(s) for s in series):
+            result["skipped"] = f"does not support Pharo {' and '.join(sorted(set(series)))}"
+        else:
+            try:
+                with self.store.work_folder() as work:
+                    result.update(self.compare_in(project, work))
+            except Problem as problem:
+                if self.runner.sandbox.stopping:
+                    raise
+                result["skipped"] = str(problem)
+        result["seconds"] = round(time.time() - began)
+        write_json(self.result_file(project), result)
+        self.log(f"{project.name}: {one_line(result)} ({result['seconds']} s)")
+        return result
+
+    # The runs
+
+    def compare_in(self, project, work):
+        self.log(f"{project.name}: loading on both sides")
+        first = self.together(lambda side: self.fresh(project, side, work), (0, 1))
+        records = [[first[0][0]], [first[1][0]]]
+        loaded = [first[0][1], first[1][1]]
+        verdict = compare(*records)
+        if verdict["new"] or verdict["repaired"]:
+            self.log(f"{project.name}: {len(verdict['new'])} new, {len(verdict['repaired'])} repaired; repeating")
+            self.repeat_runs(project, work, records, loaded)
+            verdict = compare(*records)
+        first_a, first_b = records[0][0], records[1][0]
+        result = {
+            "counts": verdict["counts"],
+            "vm": first_b.get("vm") or first_a.get("vm"),
+            "pharo": [first_a.get("pharo"), first_b.get("pharo")],
+            "dependencies": first_a["load"].get("commits", []),
+            "differentDependencies": different_commits(first_a, first_b) if first_a["load"] and first_b["load"] else [],
+            "conflicts": first_b["conflicts"] or first_a["conflicts"],
+            "restarts": [sum(r["restarts"] for r in side) for side in records],
+            **{kind: [strip(f) for f in verdict[kind]] for kind in ("new", "repaired", "unstable", "old")},
+        }
+        result["groups"] = self.explain(project, work, records, loaded, verdict["new"]) if verdict["new"] else []
+        return result
+
+    @staticmethod
+    def together(run, arguments):
+        """Do the runs side by side. The sandbox limits how many images run at once."""
+        with ThreadPoolExecutor(len(arguments)) as pool:
+            return list(pool.map(run, arguments))
+
+    def fresh(self, project, side, work):
+        """Load the project in a new image and run its tests. Answer the record, and the loaded image or None."""
+        folder = work / f"{'ab'[side]}-{uuid.uuid4().hex[:8]}"
+        folder.mkdir()
+        return self.runner.run(self.images[side], project, folder)
+
+    def again(self, project, side, first, loaded):
+        """Run the tests once more in the image that is loaded already."""
+        record = self.runner.new_record(self.images[side], project)
+        record.update(load=first["load"], background=load_time(first["background"]), warnings=first["warnings"],
+                      conflicts=first["conflicts"])
+        return self.runner.test(loaded, project, record)
+
+    def repeat_runs(self, project, work, records, loaded):
+        """Run both sides again. One run loads the project anew, because a load can differ too."""
+        if all(loaded):
+            turns = [(side, turn == 1) for turn in range(1, self.repeat) for side in (0, 1)]
+        else:
+            turns = [(side, True) for _ in range(1, max(2, self.repeat // 2)) for side in (0, 1)]
+
+        def run(turn):
+            side, anew = turn
+            if not anew:
+                return self.again(project, side, records[side][0], loaded[side])
+            record, image = self.fresh(project, side, work)
+            if image:
+                shutil.rmtree(image.folder, ignore_errors=True)
+            return record
+
+        first = (list(records[0]), list(records[1]))
+        for (side, _), record in zip(turns, self.together(run, turns)):
+            first[side].append(record)
+        records[:] = first
+
+    # The causes
+
+    def explain(self, project, work, records, loaded, findings):
+        change, catalogues = self.change()
+        inventory = next((read_json_lines(l.folder / "inventory.jsonl") for l in reversed(loaded) if l), [])
+        undeclared = next((r["load"]["undeclared"] for r in records[1] if r["load"]), [])
+        explainer = Explainer(change, *catalogues, Catalogue(inventory), undeclared)
+        groups = explainer.group(findings)
+        for group in groups[:MANY_GROUPS]:
+            if group.first["kind"] == "test":
+                group.scope = self.narrow(project, group, records, loaded)
+            if group.cause.confidence in (GUESS, UNKNOWN) and loaded[1]:
+                self.spy(project, group, explainer, loaded[1])
+            if self.confirm:
+                self.probe(project, work, group, explainer)
+            record = next((r for r in records[0] if r["load"]), records[0][0])
+            labels = [image.label for image in self.images]
+            group.script, text = write_script(project, record, group, labels, self.runner.test_limit)
+            path = self.folder / "scripts" / group.script
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            if self.confirm:
+                group.checked = self.check_script(project, path)
+        return [self.group_json(group) for group in groups]
+
+    def group_json(self, group):
+        return {"cause": group.cause.text, "confidence": group.cause.confidence,
+                "otherCauses": [{"text": c.text, "confidence": c.confidence} for c in group.causes[1:6]],
+                "count": len(group.findings), "example": strip(group.first), "tests": group.tests,
+                "kinds": sorted({f["kind"] for f in group.findings}),
+                "undeclared": [{"name": f["name"], "users": f["error"]["details"]["users"]}
+                               for f in group.findings if f["kind"] == "undeclared"],
+                "tried": group.tried,
+                "script": group.script, "scope": group.scope, "scriptChecked": group.checked}
+
+    def change(self):
+        with self.catalogue_lock:
+            if not hasattr(self, "_change"):
+                prepared = [self.runner.prepare(image) for image in self.images]
+                self._change = (change_between(self.store, *prepared, read_json_lines),
+                                [Catalogue(read_json_lines(p.folder / "catalogue.jsonl")) for p in prepared])
+            return self._change
+
+    def narrow(self, project, group, records, loaded):
+        """Find how little shows the failure: the test alone, the tests of its class, or only all of them in order."""
+        name = group.first["name"]
+        if not all(loaded) or group.first["error"]["result"] == "missing":
+            return "test"
+        siblings = [t for t in records[1][0]["tests"] if t.split(">>")[0] == name.split(">>")[0]]
+        for scope, only in (("test", [name]), ("class", siblings)):
+            def fails(side, only=only):
+                record = self.runner.new_record(self.images[side], project)
+                record["load"] = {"ms": 0}
+                self.runner.test(loaded[side], project, record, only=only)
+                return facts(record).get(("test", name), (None,))[0] == BAD
+            if self.together(fails, (0, 1)) == [False, True]:
+                return scope
+        return "order"
+
+    def spy(self, project, group, explainer, loaded):
+        """Run the failing test once more and see which of the methods that the change touches it goes through."""
+        spies = explainer.spies()
+        if group.first["kind"] != "test" or not 0 < len(spies) <= MANY_SPIES:
+            return
+        record = self.runner.new_record(self.images[1], project)
+        record["load"] = {"ms": 0}
+        self.runner.test(loaded, project, record, only=[group.first["name"]], spies=spies)
+        group.causes += explainer.from_hits(record["hits"])
+        group.causes += explainer.from_sends(group.first["error"])
+
+    def probe(self, project, work, group, explainer):
+        """Put a part of the old image back, load again, and see whether the failure is gone.
+
+        A change can take away two things that the same method needs. The second one shows only when the first one is
+        back, so a new error with a likely cause of its own is followed.
+        """
+        for cause in [c for c in group.causes if c.probe][:MANY_PROBES]:
+            causes = [cause]
+            while len(causes) <= MANY_PROBES:
+                state, error, valid = self.with_probes(project, work, group, [c.probe for c in causes])
+                group.tried.append({"causes": [c.text for c in causes], "state": state, "error": error and error.get("text")})
+                if valid and state != BAD:
+                    confirmed = Cause(" and ".join(c.text for c in causes).replace("and the change", "and"), CONFIRMED)
+                    group.causes = [confirmed, *(c for c in group.causes if c is not cause)]
+                    return
+                known = [c.probe for c in causes]
+                more = [c for c in explainer.causes(error or {}) if c.confidence == LIKELY and c.probe and c.probe not in known]
+                if not valid or not more:
+                    break
+                causes.append(more[0])
+
+    def with_probes(self, project, work, group, probes):
+        """Answer the state of the failure with something put back, its error, and whether the run proves anything."""
+        folder = work / f"probe-{uuid.uuid4().hex[:8]}"
+        folder.mkdir()
+        kind, name = group.first["kind"], group.first["name"]
+        record, _ = self.runner.run(self.images[1], project, folder, probes=probes, only=[name] if kind == "test" else [])
+        shutil.rmtree(folder, ignore_errors=True)
+        state, error = facts(record).get((kind, name), (None, None))
+        if state is None and kind != "test" and record["load"]:
+            state = GOOD
+        return state, error, state is not None and not record["probeErrors"] and (record["outcome"] == COMPLETED or state == BAD)
+
+    def check_script(self, project, path):
+        """Run the script in both stock images. It must pass in the first and fail in the second."""
+        codes = self.together(lambda image: self.runner.run_script(image, project, path), self.images)
+        return {"without": codes[0], "with": codes[1], "shows": codes[0] == 0 and codes[1] != 0}
+
+
+def load_time(errors):
+    return [e for e in errors if e["during"] in ("load", "after the load")]
+
+
+def strip(finding, frames=12):
+    """A finding as it is written down: with the top of the stack only."""
+    kept = {k: v for k, v in finding.items() if k in KEPT}
+    if kept.get("error"):
+        kept["error"] = {**kept["error"], "stack": (kept["error"].get("stack") or [])[:frames]}
+    return json.loads(json.dumps(kept))
+
+
+def one_line(result):
+    if "skipped" in result:
+        return f"skipped: {result['skipped']}"
+    counts = result["counts"]["with"]
+    parts = [f"{counts['tests']} tests" if counts["tests"] else counts["outcome"]]
+    parts += [f"{len(result[k])} {k}" for k in ("new", "repaired", "unstable") if result[k]]
+    return ", ".join(parts if len(parts) > 1 else [*parts, "nothing new"])
+
+
+def default_folder(image_a, image_b):
+    names = [f"{image.series}-{image.build}" if image.build else image.label for image in (image_a, image_b)]
+    return "--".join("".join(c if c.isalnum() or c in ".-" else "-" for c in name) for name in names)
+
