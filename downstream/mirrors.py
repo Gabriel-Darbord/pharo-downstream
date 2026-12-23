@@ -79,7 +79,7 @@ class Mirrors:
                     if self.refresh(path):
                         changed.add(path)
                 except Problem as problem:
-                    self.log(f"{path.parent.name}/{path.stem} stays as it is: {problem}")
+                    self.log(f"{path.parent.name}/{path.stem} stays as it is: {str(problem).splitlines()[0]}")
         return changed
 
     def old(self, projects=None):
