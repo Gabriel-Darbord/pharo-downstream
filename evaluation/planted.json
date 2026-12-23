@@ -36,7 +36,7 @@
   {
    "case": "an override that a project already has: it hides the change",
    "project": "HiddenChange",
-   "change": "PlantedRate>>#currency answers another text; the project replaces that method with its own",
+   "change": "PlantedMeasure>>#currency answers another text; the project adds its own #currency to the subclass PlantedRate",
    "new": []
   },
   {

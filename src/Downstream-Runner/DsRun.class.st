@@ -290,7 +290,7 @@ DsRun >> sorted: classes [
 	^ classes asArray sort: [ :a :b | a name < b name ]
 ]
 
-{ #category : 'private' }
+{ #category : 'testing' }
 DsRun >> spies [
 	"A primitive is left alone: the VM looks for it by its number."
 
@@ -298,7 +298,12 @@ DsRun >> spies [
 	methods := ((self requestAt: 'spies') ifNil: [ #(  ) ]) collect: [ :each |
 			           (DsProbe classNamed: (each at: 'class')) ifNotNil: [ :class |
 				           class compiledMethodAt: (each at: 'selector') asSymbol ifAbsent: [ nil ] ] ].
-	^ (methods reject: [ :each | each isNil or: [ each isPrimitive ] ]) asArray collect: [ :each | DsSpy on: each ]
+	^ (methods reject: [ :each | each isNil or: [ each isPrimitive ] ]) asArray collect: [ :each |
+		  | name |
+		  name := '{1}>>{2}' format: {
+				          each methodClass name.
+				          each selector }.
+		  DsSpy on: each do: [ journal event: 'hit' with: { ('method' -> name) } ] ]
 ]
 
 { #category : 'testing' }
@@ -308,9 +313,7 @@ DsRun >> spyDuring: aBlock [
 	| spies |
 	spies := self spies.
 	spies do: [ :each | each dsInstall ].
-	aBlock ensure: [ spies do: [ :each | each dsRemove ] ].
-	spies ifNotEmpty: [
-		journal event: 'hits' with: { ('methods' -> (spies select: [ :each | each dsWasHit ] thenCollect: [ :each | each dsName ])) } ]
+	aBlock ensure: [ spies do: [ :each | each dsRemove ] ]
 ]
 
 { #category : 'running' }

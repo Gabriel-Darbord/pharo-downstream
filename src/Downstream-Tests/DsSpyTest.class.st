@@ -2,7 +2,8 @@ Class {
 	#name : 'DsSpyTest',
 	#superclass : 'TestCase',
 	#instVars : [
-		'spy'
+		'spy',
+		'hits'
 	],
 	#category : 'Downstream-Tests',
 	#package : 'Downstream-Tests'
@@ -12,7 +13,10 @@ Class {
 DsSpyTest >> setUp [
 
 	super setUp.
-	spy := DsSpy on: DsBadText >> #asString
+	hits := 0.
+	spy := DsSpy
+		       on: DsBadText >> #asString
+		       do: [ hits := hits + 1 ]
 ]
 
 { #category : 'running' }
@@ -23,12 +27,6 @@ DsSpyTest >> tearDown [
 ]
 
 { #category : 'tests' }
-DsSpyTest >> testName [
-
-	self assert: spy dsName equals: 'DsBadText>>asString'
-]
-
-{ #category : 'tests' }
 DsSpyTest >> testRemovePutsTheMethodBack [
 
 	| method |
@@ -36,14 +34,15 @@ DsSpyTest >> testRemovePutsTheMethodBack [
 	spy dsInstall.
 	spy dsRemove.
 	self assert: DsBadText >> #asString identicalTo: method.
-	self deny: spy dsWasHit
+	self assert: hits equals: 0
 ]
 
 { #category : 'tests' }
-DsSpyTest >> testSpyRunsTheMethodAndRemembers [
+DsSpyTest >> testSpyRunsTheMethodAndTellsOnce [
 
 	spy dsInstall.
-	self deny: spy dsWasHit.
+	self assert: hits equals: 0.
 	self should: [ DsBadText new asString ] raise: ZeroDivide.
-	self assert: spy dsWasHit
+	self should: [ DsBadText new asString ] raise: ZeroDivide.
+	self assert: hits equals: 1
 ]
