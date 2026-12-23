@@ -2,6 +2,7 @@
 
 import re
 
+from .compare import AT_LOAD
 from .explain import CONFIRMED, LIKELY
 
 HEAD = '''"{title}
@@ -13,7 +14,7 @@ It ends with 0 when the failure is not there, and with another code when it is.{
 
 '''
 ONCE = "	pharo --headless Pharo.image st --quit {file}"
-TWICE = """The first command loads the project and saves the image. The second one runs the test, as a CI does.
+TWICE = """The first command loads the project and saves the image. The second one runs the tests, as a CI does.
 
 	pharo --headless Pharo.image st --save --quit {file}
 	pharo --headless Pharo.image st --quit {file}"""
@@ -30,8 +31,8 @@ LOAD = '''Metacello new
 	onDowngrade: [ :ex :loaded :incoming | ex useLoaded ];
 	load{groups}.
 '''
-RUN = '''(Smalltalk globals includesKey: #BaselineOf{baseline}) ifFalse: [
-{load}] ifTrue: [
+RUN = '''(Smalltalk globals includesKey: #DownstreamLoaded) ifFalse: [
+{load}Smalltalk globals at: #DownstreamLoaded put: true ] ifTrue: [
 	| tests result |
 	tests := {select}.
 	TestCase defaultTimeLimitSecs: {limit}.
@@ -46,15 +47,16 @@ RUN = '''(Smalltalk globals includesKey: #BaselineOf{baseline}) ifFalse: [
 			ex return ] ].
 	Smalltalk exitFailure ]
 '''
-ORDER = '''(Smalltalk globals includesKey: #BaselineOf{baseline}) ifFalse: [
-{load}] ifTrue: [
-	| classes tests result |
-	"The test fails only after other tests, so all of them run, class by class."
-	classes := (#( {packages} ) flatCollect: [ :pattern |
+ALL = """(((#( {packages} ) flatCollect: [ :pattern |
 		(self class packageOrganizer packages select: [ :each | pattern match: each name asString ])
 			flatCollect: [ :each | each definedClasses ] ]) asSet asArray
-		select: [ :each | each isTestCase and: [ each isAbstract not ] ].
-	tests := (classes sort: [ :a :b | a name < b name ]) flatCollect: [ :each | each buildSuite tests ].
+		select: [ :each | each isTestCase and: [ each isAbstract not ] ])
+		sort: [ :a :b | a name < b name ]) flatCollect: [ :each | each buildSuite tests ]"""
+ORDER = '''(Smalltalk globals includesKey: #DownstreamLoaded) ifFalse: [
+{load}Smalltalk globals at: #DownstreamLoaded put: true ] ifTrue: [
+	| tests result |
+	"The test fails only after other tests, so all of them run, class by class."
+	tests := {select}.
 	TestCase defaultTimeLimitSecs: {limit}.
 	result := (TestSuite new addTests: tests; yourself) run.
 	Stdio stdout << result printString; lf.
@@ -62,6 +64,16 @@ ORDER = '''(Smalltalk globals includesKey: #BaselineOf{baseline}) ifFalse: [
 		ifFalse: [ Smalltalk exitSuccess ].
 	Stdio stdout << 'It failed: {name}'; lf.
 	Smalltalk exitFailure ]
+'''
+DURING = '''(Smalltalk globals includesKey: #DownstreamLoaded) ifFalse: [
+{load}Smalltalk globals at: #DownstreamLoaded put: true ] ifTrue: [
+	| tests |
+	tests := {select}.
+	TestCase defaultTimeLimitSecs: {limit}.
+	(TestSuite new addTests: tests; yourself) run.
+	"A process that the tests start fails now: the image writes the error and ends with 1."
+	(Delay forSeconds: {settle}) wait.
+	Smalltalk exitSuccess ]
 '''
 UNDECLARED = '''{load}((Smalltalk globals at: #Undeclared) includesKey: #{name})
 	ifFalse: [ Smalltalk exitSuccess ].
@@ -101,29 +113,40 @@ def selection(finding, scope):
     return f"(Smalltalk globals at: #{test_class}) buildSuite tests"
 
 
+def needs_tests(finding):
+    """Whether a finding shows only when tests run: a test, the end of a run, or a process that a test starts."""
+    kind = finding["kind"]
+    return kind in ("test", "run") or kind == "background" and finding["error"].get("during") not in AT_LOAD
+
+
 def write_script(project, record, group, labels, limit=30):
     """Answer the text of the script and the name of its file."""
     finding = shown(group)
     file = f"{project.name}-{slug(finding['name'])}.st"
     load = load_text(project, record)
     kind = finding["kind"]
+    all_tests = ALL.format(packages=" ".join(f"'{quoted(p)}'" for p in project.tests))
+    settle = max(5, project.settle)
     if kind == "test" and group.scope == "order":
-        body = ORDER.format(load=load, baseline=project.baseline, limit=limit, name=quoted(finding["name"]),
-                            packages=" ".join(f"'{quoted(p)}'" for p in project.tests))
+        body = ORDER.format(load=load, limit=limit, name=quoted(finding["name"]), select=all_tests)
     elif kind == "test":
-        body = RUN.format(load=load, baseline=project.baseline, select=selection(finding, group.scope), limit=limit)
+        body = RUN.format(load=load, select=selection(finding, group.scope), limit=limit)
+    elif needs_tests(finding):
+        during = finding["error"].get("during") or ""
+        select = selection({"name": during}, "class") if ">>#" in during else all_tests
+        body = DURING.format(load=load, limit=limit, select=select, settle=settle)
     elif kind == "undeclared":
         body = UNDECLARED.format(load=load, name=finding["name"])
     elif kind == "warning":
         body = WARNING.format(load=load)
     else:
-        body = WAIT.format(load=load, settle=max(5, project.settle))
+        body = WAIT.format(load=load, settle=settle)
     notes = ""
     if project.needs:
         notes = f"\nThe project needs: {', '.join(project.needs)}."
     cause = group.cause
     title = f"{project.name}: {cause.text}{'' if cause.confidence in (LIKELY, CONFIRMED) else ' (a guess)'}."
-    head = HEAD.format(title=title.replace('"', "'"), file=file, notes=notes, commands=(TWICE if kind == "test" else ONCE).format(file=file),
+    head = HEAD.format(title=title.replace('"', "'"), file=file, notes=notes, commands=(TWICE if needs_tests(finding) else ONCE).format(file=file),
                        sides=f"It fails in {labels[1]} and passes in {labels[0]}.")
     return file, head + body
 

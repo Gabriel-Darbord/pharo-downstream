@@ -11,6 +11,7 @@ from collections import Counter
 from .runner import COMPLETED
 
 GOOD, BAD, SKIPPED, ABSENT = "good", "bad", "skipped", "absent"
+AT_LOAD = ("load", "after the load")
 PRESENCE = ("background", "undeclared", "warning", "package")
 
 

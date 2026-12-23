@@ -63,8 +63,11 @@ def planted_repository(runner):
     return f"github://{OWNER}/{name}/src"
 
 
-def verdict(case, result):
-    """Answer what is wrong with a result, as a list of sentences. An empty list is a pass."""
+def verdict(case, result, confirm=False):
+    """Answer what is wrong with a result, as a list of sentences. An empty list is a pass.
+
+    With `confirm`, the tool tried each cause, so it must have confirmed it, and seen the script work.
+    """
     if "skipped" in result:
         return [f"was not compared: {result['skipped']}"]
     wrong = []
@@ -85,7 +88,10 @@ def verdict(case, result):
         if len(result["groups"]) != 1:
             wrong.append(f"{len(result['groups'])} causes instead of one")
         for group in result["groups"][:1]:
-            if not group["cause"].startswith(case["cause"]) or group["confidence"] != case["confidence"]:
+            if confirm and not (group["scriptChecked"] or {}).get("shows"):
+                wrong.append(f"the script does not show it: {group['scriptChecked']}")
+            confidence = "confirmed" if confirm else case["confidence"]
+            if not group["cause"].startswith(case["cause"]) or group["confidence"] != confidence:
                 wrong.append(f"the cause is: {group['confidence']}, {group['cause']}")
     return wrong
 
@@ -119,7 +125,7 @@ def main():
         results = comparison.run(comparison.open(projects, refresh=False))
         write_report(folder, comparison, results)
         for case, result in zip(cases, results):
-            wrong = verdict(case, result)
+            wrong = verdict(case, result, options.confirm)
             bad += bool(wrong)
             print(f"{turn:3} {'WRONG' if wrong else 'right'} {case['project']}: {case['case']}", *wrong, sep="\n      ", flush=True)
     print(f"{options.times * len(cases) - bad} right, {bad} wrong, {time.strftime('%Y-%m-%d %H:%M')}")

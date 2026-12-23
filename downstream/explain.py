@@ -17,7 +17,7 @@ CONFIRMED, LIKELY, GUESS, UNKNOWN = "confirmed", "likely", "guess", "unknown"
 class Cause:
     text: str
     confidence: str
-    probe: dict = None
+    probe: list = None  # the parts of the old image to put back, to see whether the failure is gone
     subject: str = ""
 
 
@@ -96,7 +96,7 @@ class Explainer:
         for variable in self.change.removed_variables:
             if variable["name"] == name and (not owner or self.reaches(owner, variable["class"])):
                 kind = {"classVariables": "class variable", "slots": "instance variable"}.get(variable["kind"], "variable")
-                probe = {"kind": "classVariable", "class": variable["class"], "name": name}
+                probe = [{"kind": "classVariable", "class": variable["class"], "name": name}]
                 return Cause(f"the change removes the {kind} `{name}` of `{variable['class']}`", LIKELY,
                              probe if kind == "class variable" else None, name)
         if name in self.change.removed_classes:
@@ -105,7 +105,7 @@ class Explainer:
             alias = self.change.data["removedGlobals"][name]
             if alias:
                 return Cause(f"the change removes the name `{name}`, which was another name of the class `{alias}`", LIKELY,
-                             {"kind": "alias", "name": name, "target": alias}, name)
+                             [{"kind": "alias", "name": name, "target": alias}], name)
             return Cause(f"the change removes the global `{name}`", LIKELY, None, name)
         return Cause(f"`{name}` is not defined with the change, and what defined it is not known", GUESS, None, name)
 
@@ -116,7 +116,7 @@ class Explainer:
         renamed = self.change.removed_classes[name].get("renamed")
         if renamed:
             return Cause(f"the change renames the class `{name}` to `{renamed}`", LIKELY,
-                         {"kind": "alias", "name": name, "target": renamed}, name)
+                         [{"kind": "alias", "name": name, "target": renamed}], name)
         return Cause(f"the change removes the class `{name}`", LIKELY, None, name)
 
     def message_gone(self, error):
@@ -135,7 +135,7 @@ class Explainer:
 
     def method_gone(self, method):
         name = f"{method['class']}>>#{method['selector']}"
-        probe = {"kind": "method", "class": method["class"], "protocol": method["protocol"], "source": method["source"]}
+        probe = [{"kind": "method", "class": method["class"], "protocol": method["protocol"], "source": method["source"]}]
         if method.get("renamed"):
             text = f"the change renames the method `{name}` to `#{method['renamed']}`"
         else:
@@ -178,17 +178,23 @@ class Explainer:
                         or self.sent_by_the_change(selector, frames)):
                 yield Cause(f"the change adds `{new['class']}>>#{selector}`, and the project already has "
                             f"`{owner}>>#{selector}`, which now takes its place", LIKELY,
-                            {"kind": "without", "class": new["class"], "selector": selector}, selector)
+                            self.unsent(selector) + [{"kind": "without", "class": new["class"], "selector": selector}], selector)
 
     def sent_by_the_change(self, selector, frames):
         """Whether a method on the stack, new or written again, sends the selector. The error can come after that send."""
-        word = re.compile(rf"(?<![\w:#]){re.escape(selector.split(':')[0])}\b")
         for name in frames:
             owner, _, running = name.partition(">>")
             method = self.change.changed.get((owner, running)) or self.change.added.get((owner, running))
-            if method and running != selector and word.search(method["source"]) and not word.search(method.get("before", "")):
+            if method and running != selector and starts_to_send(method, selector):
                 return True
         return False
+
+    def unsent(self, selector):
+        """The old source of the methods that the change made send the selector.
+
+        To take the new method away is not enough: these would still reach the method of the project.
+        """
+        return [old_source(method) for method in self.change.changed.values() if starts_to_send(method, selector)]
 
     def shadowed(self, owner, selector):
         for above in self.pharo_after.lookup_path(owner) or self.after.lookup_path(owner):
@@ -206,10 +212,10 @@ class Explainer:
         method = self.change.changed.get((owner, selector))
         if method:
             yield Cause(f"the change rewrites `{owner}>>#{selector}`, which {how}", GUESS,
-                        {"kind": "method", "class": owner, "protocol": method["protocol"], "source": method["before"]}, selector)
+                        [old_source(method)], selector)
         elif (owner, selector) in self.change.added:
             yield Cause(f"the change adds `{owner}>>#{selector}`, which {how}", GUESS,
-                        {"kind": "without", "class": owner, "selector": selector}, selector)
+                        [{"kind": "without", "class": owner, "selector": selector}], selector)
 
     def from_hits(self, hits):
         """What a spied run of the failing test went through, when the stack says nothing."""
@@ -236,3 +242,13 @@ class Explainer:
         """The methods to watch in a run with the change: those that it wrote again or added."""
         return [{"class": owner, "selector": selector} for owner, selector in [*self.change.changed, *self.change.added]
                 if not owner.endswith("Test")]
+
+
+def starts_to_send(method, selector):
+    """Whether a method of the change sends a selector that its old source did not send."""
+    word = re.compile(rf"(?<![\w:#]){re.escape(selector.split(':')[0])}\b")
+    return bool(word.search(method["source"])) and not word.search(method.get("before", ""))
+
+
+def old_source(method):
+    return {"kind": "method", "class": method["class"], "protocol": method["protocol"], "source": method["before"]}

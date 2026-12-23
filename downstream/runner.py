@@ -20,6 +20,7 @@ TEST_LIMIT = 30
 GRACE = 45
 RUN_LIMIT = 1800
 SCRIPT_LIMIT = 1200
+ONE_TEST_LIMIT = 300
 RESTARTS = 5
 MISSING_LIMIT = 80
 
@@ -181,8 +182,11 @@ class Runner:
         record["seconds"] = round(record["seconds"] + time.time() - began, 1)
         return outcome, ended_by, missing
 
-    def run_script(self, image, project, path):
-        """Run a script of a report as a reader would. Answer the exit code; None when it hangs."""
+    def run_script(self, image, project, path, limit=SCRIPT_LIMIT):
+        """Run a script of a report as a reader would. Answer the exit code; None when it hangs.
+
+        `limit` is the seconds that the last step can take.
+        """
         with self.store.work_folder() as work:
             file = self.sandbox.path(work, "script.st")
             shutil.copy(path, work / "script.st")
@@ -196,17 +200,17 @@ class Runner:
                     (work / "loaded").mkdir()
                     shutil.move(work / PACKED, work / "loaded" / PACKED)
                     image = replace(image, folder=work / "loaded", file=image.file_name)
-                return self.script_step(image, project, work, ["st", "--quit", *files])
+                return self.script_step(image, project, work, ["st", "--quit", *files], limit=limit)
             finally:
                 shutil.copy(work / "output.txt", path.with_name(f"{path.stem}-{image.key}.txt"))
 
-    def script_step(self, image, project, work, arguments, keep=""):
+    def script_step(self, image, project, work, arguments, keep="", limit=SCRIPT_LIMIT):
         with open(work / "output.txt", "ab") as output:
             started = self.sandbox.start(image, work, arguments, output, keep=keep, display="display" in project.needs,
                                          network=bool(project.files))
             hang = False
             try:
-                started.process.wait(SCRIPT_LIMIT)
+                started.process.wait(limit)
             except subprocess.TimeoutExpired:
                 self.sandbox.stop(started)
                 hang = True

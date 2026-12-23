@@ -28,7 +28,7 @@ A class or a method counts as renamed when a new one has almost the same methods
 
 A test that expects 20 and gets 25 has a short stack. The tool then runs this test once more and watches every method that the change wrote again or added. The ones that the test runs are guesses.
 
-`--confirm` turns a guess into knowledge, or removes it. A change can take away two things that the same method needs. The second one shows only when the first is back, so the tool goes on from there, for up to six steps.
+`--confirm` turns a guess into knowledge, or removes it. A change can take away two things that the same method needs. The second one shows only when the first is back, so the tool goes on from there, for up to six steps. For a method of the project that takes the place of a new one, the tool puts back every method that began to send this message.
 
 A test that fails only after others would pass alone in any case, and prove nothing. It is tried after the same others.
 
@@ -50,6 +50,8 @@ pharo --headless Pharo.image st --quit Bloc-example.st          # runs the test,
 ```
 
 Some tests fail only after others. The tool finds out how little is enough: the test alone, or the tests of its class. When neither is, the script shows the name that nothing defines any more, if there is one. Otherwise it runs all the tests of the project, in the order of the tool.
+
+An error of a background process has a script too. When the load starts the process, the script only loads the project and waits. When a test starts it, the script runs the tests of this class and waits.
 
 With `--confirm`, the tool runs the script in both stock images, and the report says whether it fails in one and passes in the other. In this check, the repositories come from the local mirrors. This needs one method more in the stock image, `IceGitFileRemote>>projectPath`, because Metacello asks a remote on disk for a name that only a remote on GitHub has. The script itself does not need it.
 

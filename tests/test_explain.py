@@ -63,7 +63,7 @@ class ExplainerTest(unittest.TestCase):
         failure = error("Attempt to read undeclared variable Loop", stack=["Driver>>ensureLoop"])
         confidence, text = self.cause(explained, failure)
         self.assertEqual((confidence, text), (LIKELY, "the change removes the class variable `Loop` of `Driver`"))
-        self.assertEqual(explained.causes(failure)[0].probe, {"kind": "classVariable", "class": "Driver", "name": "Loop"})
+        self.assertEqual(explained.causes(failure)[0].probe, [{"kind": "classVariable", "class": "Driver", "name": "Loop"}])
 
     def test_removed_alias(self):
         used = [{"name": n, "users": ["Reader>>read"]} for n in ("OldNode", "OldPragma")]
@@ -73,7 +73,7 @@ class ExplainerTest(unittest.TestCase):
         failure = error("Attempt to read undeclared variable OldPragma", stack=["Reader>>read"])
         self.assertEqual([c.text for c in explained.causes(failure)],
                          ["the change removes the name `OldPragma`, which was another name of the class `Pragma`"])
-        self.assertEqual(explained.causes(failure)[0].probe, {"kind": "alias", "name": "OldPragma", "target": "Pragma"})
+        self.assertEqual(explained.causes(failure)[0].probe, [{"kind": "alias", "name": "OldPragma", "target": "Pragma"}])
 
     def test_added_method_that_the_project_overrides(self):
         before = [cls("Document"), method("Document", "printed", "printed ^ self title")]
@@ -83,6 +83,9 @@ class ExplainerTest(unittest.TestCase):
         confidence, text = self.cause(explained, failure)
         self.assertEqual(confidence, LIKELY)
         self.assertIn("`Letter>>#summary`, which now takes its place", text)
+        self.assertEqual(explained.causes(failure)[0].probe,
+                         [{"kind": "method", "class": "Document", "protocol": "accessing", "source": "printed ^ self title"},
+                          {"kind": "without", "class": "Document", "selector": "summary"}])
 
     def test_a_rewritten_method_on_the_stack_is_a_guess(self):
         explained = explainer([cls("Rate"), method("Rate", "percent", "percent ^ 20")],

@@ -7,11 +7,11 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from .compare import BAD, GOOD, compare, different_commits, facts
+from .compare import AT_LOAD, BAD, GOOD, compare, different_commits, facts
 from .explain import CONFIRMED, GUESS, LIKELY, UNKNOWN, Cause, Explainer
 from .imagediff import Catalogue, change_between
-from .runner import COMPLETED
-from .script import write_script
+from .runner import COMPLETED, ONE_TEST_LIMIT, SCRIPT_LIMIT
+from .script import needs_tests, write_script
 from .store import Problem, read_json, read_json_lines, write_json
 from .used import PharoSources, packages_of
 
@@ -222,6 +222,8 @@ class Comparison:
             group.example = group.first
             if group.first["kind"] == "test":
                 group.scope, group.only = self.narrow(project, group, records, loaded)
+            elif needs_tests(group.first):
+                group.only = None
             if group.cause.confidence in (GUESS, UNKNOWN) and loaded[1]:
                 self.spy(project, group, explainer, loaded[1])
             if self.confirm:
@@ -250,7 +252,8 @@ class Comparison:
         path.parent.mkdir(exist_ok=True)
         path.write_text(text, encoding="utf-8")
         if self.confirm:
-            group.checked = self.check_script(project, path)
+            one = group.first["kind"] == "test" and group.scope != "order"
+            group.checked = self.check_script(project, path, ONE_TEST_LIMIT if one else SCRIPT_LIMIT)
 
     def group_json(self, group):
         return {"cause": group.cause.text, "confidence": group.cause.confidence,
@@ -311,14 +314,14 @@ class Comparison:
             while len(causes) <= MANY_STEPS:
                 folder = work / f"probe-{uuid.uuid4().hex[:8]}"
                 folder.mkdir()
-                probes = [c.probe for c in causes]
+                probes = [part for c in causes for part in c.probe]
                 record, image = self.runner.run(self.images[1], project, folder, probes=probes, only=group.only)
                 state, error = state_in(record, group.first)
                 valid = state is not None and not record["probeErrors"] and (record["outcome"] == COMPLETED or state == BAD)
                 group.tried.append({"causes": [c.text for c in causes], "state": state, "error": error and error.get("text")})
                 works = valid and state != BAD
                 if works:
-                    confirmed = Cause(" and ".join(c.text for c in causes).replace("and the change", "and"), CONFIRMED)
+                    confirmed = Cause(together([c.text for c in causes]), CONFIRMED)
                     group.causes = [confirmed, *(c for c in group.causes if c is not cause)]
                     if group.only is not None:
                         record = self.again(project, 1, record, image)
@@ -326,7 +329,7 @@ class Comparison:
                 shutil.rmtree(folder, ignore_errors=True)
                 if works:
                     return
-                more = [c for c in explainer.causes(error or {}) if c.confidence == LIKELY and c.probe and c.probe not in probes]
+                more = [c for c in explainer.causes(error or {}) if c.confidence == LIKELY and c.probe and c not in causes]
                 if not valid or not more:
                     break
                 causes.append(more[0])
@@ -353,14 +356,20 @@ class Comparison:
                 other.example = None
         groups[:] = [g for g in groups if g.findings] + explainer.group(left)
 
-    def check_script(self, project, path):
+    def check_script(self, project, path, limit):
         """Run the script in both stock images. It must pass in the first and fail in the second."""
-        codes = self.together(lambda image: self.runner.run_script(image, project, path), self.images)
+        codes = self.together(lambda image: self.runner.run_script(image, project, path, limit), self.images)
         return {"without": codes[0], "with": codes[1], "shows": codes[0] == 0 and codes[1] != 0}
 
 
 def load_time(errors):
-    return [e for e in errors if e["during"] in ("load", "after the load")]
+    return [e for e in errors if e["during"] in AT_LOAD]
+
+
+def together(texts):
+    """One sentence for several parts of the change, such as `the change removes A and removes B`."""
+    texts = texts[:1] + [text.removeprefix("the change ") for text in texts[1:]]
+    return " and ".join(texts) if len(texts) < 3 else "; ".join(texts)
 
 
 def state_in(record, finding):

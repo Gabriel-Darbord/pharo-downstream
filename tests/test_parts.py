@@ -207,6 +207,13 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(file, "Bloc-Gone.st")
         self.assertIn("includesKey: #Gone", text)
 
+    def test_script_of_an_error_in_a_process(self):
+        def failed(during):
+            return {"kind": "background", "name": "x", "error": {**error(), "during": during}}
+        self.assertNotIn("TestSuite", self.write(failed("after the load"))[1])
+        self.assertIn("#FooTest) buildSuite tests.", self.write(failed("FooTest>>#testBar"))[1])
+        self.assertIn("#( 'Bloc*' )", self.write(failed("after the tests"))[1])
+
     def test_script_of_a_load(self):
         _, text = self.write({"kind": "load", "name": "Bloc", "error": error(result="load-error")})
         self.assertNotIn("--save", text)
