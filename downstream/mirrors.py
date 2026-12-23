@@ -87,7 +87,7 @@ class Mirrors:
 
         A project that never loaded can need any. The mirrors that this command tried to renew do not count.
         """
-        found = set(self.root.glob("*/*/*.git"))
+        found = self.there()
         if projects is not None and all(self.memory(project).exists() for project in projects):
             found &= {self.path(*names) for project in projects for names in read_json(self.memory(project))}
         return sorted(path for path in found - self.tried if self.is_old(path))
@@ -146,6 +146,12 @@ class Mirrors:
                 found.append(names)
         return found
 
-    def missing_in(self, text):
-        """Answer the repositories that a load asked for and did not find, from its error."""
-        return [names for names in self.named_in(text) if not self.path(*names).exists()]
+    def there(self):
+        return set(self.root.glob("*/*/*.git"))
+
+    def missing_in(self, text, before):
+        """Answer the repositories that a load asked for and did not find, from its error.
+
+        `before` are the mirrors that were there when it started. The load of the other side can have fetched one since.
+        """
+        return [names for names in self.named_in(text) if self.path(*names) not in before]

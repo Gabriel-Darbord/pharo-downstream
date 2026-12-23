@@ -72,11 +72,11 @@ class MirrorsTest(WithStore):
     def test_missing_repository_is_read_from_the_error(self):
         mirrors = Mirrors(self.store)
         text = "failed to resolve path '/mirrors/github.com/owner/some.project': No such file"
-        self.assertEqual(mirrors.missing_in(text + text), [("github.com", "owner", "some.project")])
+        self.assertEqual(mirrors.missing_in(text + text, mirrors.there()), [("github.com", "owner", "some.project")])
 
     def test_only_a_known_host_and_a_plain_name(self):
         text = "'/mirrors/example.org/owner/name' '/mirrors/github.com/../name' '/mirrors/github.com/owner/..'"
-        self.assertEqual(Mirrors(self.store).missing_in(text), [])
+        self.assertEqual(Mirrors(self.store).missing_in(text, set()), [])
 
 
 class RenewTest(WithStore):
@@ -529,6 +529,15 @@ class RunScriptTest(WithStore):
         self.assertEqual(answer, (True, 1))
         self.assertEqual(self.asked, ["https://github.com/o/more.git"])
         self.assertEqual((self.store.root / "x-15-171.txt").read_text(), "failed")
+
+    def test_a_repository_that_another_run_fetches_meanwhile(self):
+        """It was not there for this one, so this one must start again too."""
+        def prints(step):
+            if step == 1:
+                (self.store.root / "mirrors/github.com/o/more.git").mkdir(parents=True)
+            return {1: (self.MISSING, 1), 2: ("", 0), 3: ("", 0)}[step]
+        self.assertEqual(self.run_script(prints), (True, 0))
+        self.assertEqual(self.asked, [])
 
     def test_a_script_that_cannot_load(self):
         self.assertEqual(self.run_script(lambda _: ("an error", 1)), (False, 1))

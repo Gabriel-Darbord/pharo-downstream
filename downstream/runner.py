@@ -172,6 +172,7 @@ class Runner:
             write_json(work / "request.json", request)
             with open(work / "output.txt", "wb") as output:
                 code = f"DsRun runFile: '{self.sandbox.path(work, 'request.json')}'"
+                before = self.mirrors.there()
                 started = self.sandbox.start(image, work, ["eval", code], output, keep=PACKED if folder else "",
                                              display="display" in project.needs)
                 stop = self.watch(started, work / "journal.jsonl", self.load_limit if folder else self.test_limit + GRACE)
@@ -184,7 +185,7 @@ class Runner:
             missing = []
             if "load" in request and not any(e["event"] == "loaded" for e in events):
                 text = " ".join(e.get("text", "") for e in events if e["event"] in ("stopped", "warning"))
-                missing = self.mirrors.missing_in(text + end["output"])
+                missing = self.mirrors.missing_in(text + end["output"], before)
             outcome, ended_by = self.read(events, end, record)
             if folder and outcome == COMPLETED:
                 for name in (PACKED, "inventory.jsonl"):
@@ -200,8 +201,9 @@ class Runner:
         miss a repository too. `limit` is the seconds that the last step can take.
         """
         for _ in range(MISSING_LIMIT):
+            before = self.mirrors.there()
             loaded, code, output = self.try_script(image, project, path, limit)
-            missing = self.mirrors.missing_in(output) if code else []
+            missing = self.mirrors.missing_in(output, before) if code else []
             if not missing:
                 break
             for host, owner, name in missing:
