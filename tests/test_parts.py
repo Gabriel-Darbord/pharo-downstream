@@ -125,6 +125,13 @@ class RenewTest(WithStore):
     def renew(self, *projects):
         self.mirrors.renew(self.mirrors.old(projects))
 
+    def test_a_clone_is_new_and_a_mirror_without_a_date_is_old(self):
+        path = self.mirrors.path("github.com", "o", "clone")
+        self.mirrors.clone(self.store.folder("origins") / "other", path)
+        self.assertFalse(self.mirrors.is_old(path))
+        (path / STAMP).unlink()
+        self.assertTrue(self.mirrors.is_old(path))
+
     def test_a_dependency_gets_what_is_new(self):
         self.commit("dependency", "v2")
         self.commit("other", "v2")

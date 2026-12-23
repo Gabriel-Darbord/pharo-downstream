@@ -114,7 +114,7 @@ class Comparison:
                     result.update(self.compare_in(project, work))
             except OldMirrors as found:
                 self.old_mirrors[project.name] = found.args[0]
-                self.log(f"{project.name}: waits, because it needs {len(found.args[0])} mirrors older than a day")
+                self.log(f"{project.name}: waits, because it needs mirrors older than a day: {len(found.args[0])}")
                 return
             except Problem as problem:
                 if self.runner.sandbox.stopping:

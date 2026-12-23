@@ -49,6 +49,7 @@ class Mirrors:
     def clone(self, url, path):
         with self.store.new_folder(path) as building:
             git("clone", "--quiet", "--mirror", url, building)
+            (building / STAMP).touch()
         short = path.with_suffix("")
         if not short.exists():
             short.symlink_to(path.name)  # an address may end without .git
@@ -66,7 +67,7 @@ class Mirrors:
             if not alone:
                 self.log("the mirrors stay as they are, because another comparison uses them")
                 return
-            self.log(f"bringing {len(paths)} mirrors up to date")
+            self.log(f"mirrors to bring up to date: {len(paths)}")
             for path in paths:
                 try:
                     self.refresh(path)
@@ -98,7 +99,7 @@ class Mirrors:
 
     def is_old(self, path):
         stamp = path / STAMP
-        last = stamp.stat().st_mtime if stamp.exists() else path.stat().st_ctime
+        last = stamp.stat().st_mtime if stamp.exists() else 0
         return time.time() - last >= AGE and bool(git("-C", path, "config", "remote.origin.url", check=False))
 
     def refresh(self, path):
