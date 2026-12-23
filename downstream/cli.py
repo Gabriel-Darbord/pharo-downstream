@@ -45,11 +45,13 @@ def parser():
     compare.add_argument("without", help=f"the image without the change: {IMAGE}")
     compare.add_argument("with_", metavar="with", help="the image with the change")
     add_run_options(compare)
+    add_used(compare)
     compare.set_defaults(action=compare_images)
 
     pull = commands.add_parser("pr", help="compare without and with a pull request of Pharo")
     pull.add_argument("number", type=int)
     add_run_options(pull)
+    add_used(pull)
     pull.set_defaults(action=compare_pull_request)
 
     search = commands.add_parser("bisect", help="find the first build that breaks a project",
@@ -72,6 +74,11 @@ def parser():
     listing = commands.add_parser("projects", help="list the projects")
     listing.set_defaults(action=list_projects)
     return top
+
+
+def add_used(command):
+    command.add_argument("--used", action="store_true",
+                         help="also load the change in an image that holds the project already, and report what fails only there")
 
 
 def add_choice(command):
@@ -124,7 +131,7 @@ def run_comparison(options, without, with_change):
     page = write_report(comparison.folder, comparison, results)
     print(page.read_text(encoding="utf-8").split("\n## All projects")[0].strip())
     print(f"\nreport: {os.path.relpath(page)}")
-    return 1 if any(r.get("new") for r in results) else 0
+    return 1 if any(r.get("new") or r.get("used", {}).get("new") for r in results) else 0
 
 
 def search_build(options):
@@ -185,15 +192,15 @@ def run_in_one_image(options):
     return 1 if bad else 0
 
 
-def make_comparison(options, without, with_change, folder=None, **settings):
+def make_comparison(options, without, with_change):
     if options.repeat < 2:
         raise Problem("--repeat must be 2 or more: one run cannot tell a new failure from a random one")
     runner = make_runner(options, max(without.series, with_change.series))
     chosen = choose(options.projects)
-    folder = folder or options.out or Path("downstream-reports") / default_folder(without, with_change)
+    folder = options.out or Path("downstream-reports") / default_folder(without, with_change)
     folder.mkdir(parents=True, exist_ok=True)
     comparison = Comparison(runner, without, with_change, folder.resolve(), repeat=options.repeat,
-                            confirm=options.confirm, jobs=options.jobs, log=log, **settings)
+                            confirm=options.confirm, used=options.used, jobs=options.jobs, log=log)
     return comparison, comparison.open(chosen)
 
 

@@ -13,6 +13,7 @@ from .imagediff import Catalogue, change_between
 from .runner import COMPLETED
 from .script import write_script
 from .store import Problem, read_json, read_json_lines, write_json
+from .used import PharoSources, packages_of
 
 MANY_GROUPS = 5
 MANY_SPIES = 3000
@@ -21,13 +22,14 @@ KEPT = ("name", "kind", "without", "with", "error")
 
 
 class Comparison:
-    def __init__(self, runner, image_a, image_b, folder, repeat=5, confirm=False, jobs=2, log=print):
+    def __init__(self, runner, image_a, image_b, folder, repeat=5, confirm=False, used=False, jobs=2, log=print):
         self.runner = runner
         self.store = runner.store
         self.images = (image_a, image_b)
         self.folder = folder
         self.repeat = repeat
         self.confirm = confirm
+        self.used = used
         self.jobs = jobs
         self.log = log
         self.catalogue_lock = threading.Lock()
@@ -36,7 +38,7 @@ class Comparison:
     def settings(self):
         """What must be the same for a stopped comparison to go on."""
         return {"without": self.images[0].as_json(), "with": self.images[1].as_json(), "repeat": self.repeat,
-                "confirm": self.confirm, "sandbox": self.runner.sandbox.kind}
+                "confirm": self.confirm, "used": self.used, "sandbox": self.runner.sandbox.kind}
 
     def open(self, chosen, refresh=True):
         """Lock the commits of the projects, or take those of the comparison that goes on."""
@@ -122,11 +124,43 @@ class Comparison:
             **{kind: [strip(f) for f in verdict[kind]] for kind in ("new", "repaired", "unstable", "old")},
         }
         result["groups"] = self.explain(project, work, records, loaded, verdict["new"]) if verdict["new"] else []
+        if self.used and loaded[0]:
+            result["used"] = self.compare_used(project, work, records, loaded)
         return result
+
+    def compare_used(self, project, work, records, loaded):
+        """Load the change in the image that holds the project, and compare it with the new image that has both."""
+        change = self.change_sources()
+        self.log(f"{project.name}: loading the change in the used image")
+        folder = work / "used"
+        folder.mkdir()
+        first, image = self.runner.update(loaded[0], project, records[0][0], change, folder)
+
+        def test():
+            record = {**first, "tests": {}, "background": list(first["background"]), "hits": []}
+            return self.runner.test(image, project, record)
+
+        used, fresh = [test() if image else first], records[1]
+        found = compare(fresh, used)
+        if image and (found["new"] or found["repaired"]):
+            turns = range(1, self.repeat)
+            used += self.together(lambda _: test(), turns)
+            if loaded[1]:
+                more = range(len(fresh), self.repeat)
+                fresh = fresh + self.together(lambda _: self.again(project, 1, records[1][0], loaded[1]), more)
+            found = compare(fresh, used)
+        return {"outcome": used[0]["outcome"], "new": [strip(f) for f in found["new"]], "hidden": [strip(f) for f in found["repaired"]],
+                "unstable": [strip(f) for f in found["unstable"]]}
+
+    def change_sources(self):
+        _, (_, after) = self.change()
+        return PharoSources(self.store).change(*self.images, packages_of(after))
 
     @staticmethod
     def together(run, arguments):
         """Do the runs side by side. The sandbox limits how many images run at once."""
+        if not arguments:
+            return []
         with ThreadPoolExecutor(len(arguments)) as pool:
             return list(pool.map(run, arguments))
 

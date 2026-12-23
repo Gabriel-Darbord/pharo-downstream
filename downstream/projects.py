@@ -7,7 +7,7 @@ from pathlib import Path
 from .store import REPOSITORY, Problem, read_json
 
 FOLDER = REPOSITORY / "projects"
-ADDRESS = re.compile(r"(github|gitlab|bitbucket)://([^/]+)/([^/:]+)(?::([^/]+))?(?:/(.+))?")
+ADDRESS = re.compile(r"(github|gitlab|bitbucket)://([^/]+)/([^/:]+)(?::([^/]*))?(?:/(.+))?")
 HOST = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
 
 

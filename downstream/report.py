@@ -26,6 +26,9 @@ def markdown(data):
     repaired = [r for r in results if r.get("repaired")]
     if repaired:
         blocks += ["## Repaired", "\n".join(repaired_line(r) for r in repaired)]
+    used = [r for r in results if r.get("used", {}).get("new") or r.get("used", {}).get("hidden")]
+    if data.get("used"):
+        blocks += ["## In a used image", USED + ("" if used else "\n\nNothing differs from a new image."), *map(used_text, used)]
     unstable = [r for r in results if r.get("unstable")]
     if unstable:
         blocks += ["## Put aside", "These change from run to run. The counts say how often each one failed.", unstable_table(unstable)]
@@ -93,6 +96,23 @@ def sentence(group):
             "likely": f"Likely cause: {group['cause']}.",
             "guess": f"A guess: {group['cause']}.",
             "unknown": "The cause is not known."}[group["confidence"]]
+
+
+USED = "The change was also loaded in an image that held the project already, and compared with a new image that has both."
+
+
+def used_text(result):
+    lines = [f"### {result['project']}"]
+    for title, findings in (("Fails only in the used image", result["used"]["new"]), ("Fails only in a new image", result["used"]["hidden"])):
+        if findings:
+            lines += ["", f"{title}: {len(findings)}", ""]
+            for finding in findings[:SHOWN_TESTS]:
+                error = finding["error"]
+                text = (error.get("text") or error["result"]).split("\n")[0][:200].replace("`", "'")
+                lines.append(f"- `{cell(finding['name'])}`: `{text}` ({finding['without']} in the new image, {finding['with']} in the used one)")
+            if len(findings) > SHOWN_TESTS:
+                lines.append(f"- and {len(findings) - SHOWN_TESTS} more in `report.json`")
+    return "\n".join(lines)
 
 
 KINDS = {"load": "the project does not load ({result})", "run": "the image ends while the tests run ({result})",

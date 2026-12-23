@@ -12,11 +12,12 @@ from dataclasses import replace
 
 from .fetch import download
 from .sandbox import PACKED, crash_summary
-from .store import REPOSITORY, Problem, digest_of_files, read_json_lines, write_json
+from .store import REPOSITORY, Problem, digest_of_files, read_json, read_json_lines, write_json
 
 LOAD_LIMIT = 900
 TEST_LIMIT = 30
 GRACE = 45
+RUN_LIMIT = 1800
 SCRIPT_LIMIT = 1200
 RESTARTS = 5
 MISSING_LIMIT = 80
@@ -35,16 +36,18 @@ LOAD_CRASH = "load-crash"
 LOAD_EXIT = "load-exit"
 EXITED = "exited"
 STOPPED = "stopped"
+TOO_SLOW = "too-slow"
 TOO_MANY = "too-many-restarts"
 
 
 class Runner:
-    def __init__(self, store, sandbox, mirrors, test_limit=TEST_LIMIT, load_limit=LOAD_LIMIT, log=print):
+    def __init__(self, store, sandbox, mirrors, test_limit=TEST_LIMIT, load_limit=LOAD_LIMIT, run_limit=RUN_LIMIT, log=print):
         self.store = store
         self.sandbox = sandbox
         self.mirrors = mirrors
         self.test_limit = test_limit
         self.load_limit = load_limit
+        self.run_limit = run_limit
         self.log = log
         self.version = digest_of_files(REPOSITORY / "src")
 
@@ -118,18 +121,39 @@ class Runner:
             skip = [*project.skip, *record["tests"]]
             record["restarts"] += 1
 
+    def update(self, loaded, project, first, change, folder):
+        """Load a change to Pharo in an image that holds the project. Answer the record, and the image or None.
+
+        `first` is the record of the load of the project, and `change` a folder that `PharoSources` made.
+        """
+        record = self.new_record(loaded, project)
+        names = read_json(change / "change.json")
+        outcome, _, _ = self.start(loaded, project, record, {"change": names, "settle": project.settle, "save": True}, folder, change)
+        changed = record.pop("changed", None)
+        if outcome != COMPLETED or not changed:
+            record["outcome"], record["load"] = outcome, {}
+            return record, None
+        record["load"] = {**first["load"], "undeclared": first["load"]["undeclared"] + changed["undeclared"]}
+        return record, replace(loaded, folder=folder)
+
     def run(self, image, project, folder, probes=(), **options):
         record, loaded = self.load(image, project, folder, probes)
         if loaded:
             self.test(loaded, project, record, **options)
         return record, loaded
 
-    def start(self, image, project, record, request, folder=None):
-        """Start the image once. Answer how it ended, the test that ended it, and the repositories that it misses."""
+    def start(self, image, project, record, request, folder=None, change=None):
+        """Start the image once. Answer how it ended, the test that ended it, and the repositories that it misses.
+
+        With `folder`, the image is saved there at the end.
+        """
         began = time.time()
         with self.store.work_folder() as work:
             request["journal"] = self.sandbox.path(work, "journal.jsonl")
-            if folder:
+            if change:
+                shutil.copytree(change / "src", work / "change")
+                request["change"]["folder"] = self.sandbox.path(work, "change")
+            if "load" in request:
                 request["inventory"] = self.sandbox.path(work, "inventory.jsonl")
                 request["load"]["files"] = [self.file_for(work, f) for f in project.files]
             write_json(work / "request.json", request)
@@ -137,21 +161,22 @@ class Runner:
                 code = f"DsRun runFile: '{self.sandbox.path(work, 'request.json')}'"
                 started = self.sandbox.start(image, work, ["eval", code], output, keep=PACKED if folder else "",
                                              display="display" in project.needs)
-                hang = self.watch(started, work / "journal.jsonl", self.load_limit if folder else self.test_limit + GRACE)
+                stop = self.watch(started, work / "journal.jsonl", self.load_limit if folder else self.test_limit + GRACE)
                 code, no_memory = self.sandbox.finish(started)
             if self.sandbox.stopping:
                 raise Problem("stopped")
             events = read_json_lines(work / "journal.jsonl")
-            end = {"hang": hang, "code": code, "memory": no_memory, "crash": crash_summary(work),
+            end = {"hang": stop == "hang", "slow": stop == TOO_SLOW, "code": code, "memory": no_memory, "crash": crash_summary(work),
                    "output": tail(work / "output.txt")}
             missing = []
-            if folder and not any(e["event"] == "loaded" for e in events):
+            if "load" in request and not any(e["event"] == "loaded" for e in events):
                 text = " ".join(e.get("text", "") for e in events if e["event"] in ("stopped", "warning"))
                 missing = self.mirrors.missing_in(text + end["output"])
             outcome, ended_by = self.read(events, end, record)
             if folder and outcome == COMPLETED:
                 for name in (PACKED, "inventory.jsonl"):
-                    shutil.move(work / name, folder / name)
+                    if (work / name).exists():
+                        shutil.move(work / name, folder / name)
         record["seconds"] = round(record["seconds"] + time.time() - began, 1)
         return outcome, ended_by, missing
 
@@ -195,17 +220,22 @@ class Runner:
         return {"from": self.sandbox.path(work, name), "under": file["under"], "to": file["to"]}
 
     def watch(self, started, journal, limit):
-        """Wait for the image. End it, and answer true, when it says nothing for longer than `limit` seconds."""
-        size, since = 0, time.time()
+        """Wait for the image. End it when it says nothing for longer than `limit` seconds, or runs for too long in all.
+
+        Answer `hang`, `too-slow`, or None when it ended by itself.
+        """
+        began = time.time()
+        size, since = 0, began
         while started.process.poll() is None:
             time.sleep(0.2)
             now = journal.stat().st_size if journal.exists() else 0
             if now != size:
                 size, since = now, time.time()
-            if time.time() - since > limit:
+            ends = "hang" if time.time() - since > limit else TOO_SLOW if time.time() - began > self.run_limit else None
+            if ends:
                 self.sandbox.stop(started)
-                return True
-        return False
+                return ends
+        return None
 
     def read(self, events, end, record):
         """Add the events of one image to the record. Answer how it ended, and the test that ended it, if one did."""
@@ -218,6 +248,8 @@ class Runner:
                 record["vm"], record["pharo"] = version_line(event["vm"]), event["pharo"]
             elif kind == "loaded":
                 record["load"] = event
+            elif kind == "changed":
+                record["changed"] = event
             elif kind == "start":
                 running = event["test"]
             elif kind == "end":
@@ -237,6 +269,9 @@ class Runner:
                 record[LISTS[kind]].append(event)
         if finished and (end["code"] == 0 or not loading):
             return COMPLETED, None
+        if end["slow"] and not loading:
+            record["error"] = {"class": "", "text": f"the tests take longer than {self.run_limit} seconds", "stack": []}
+            return TOO_SLOW, None
         if running and not stopped:
             result = "hang" if end["hang"] else "crash" if crashed(end) else "exit"
             record["tests"][running] = {"result": result, "class": "", "text": reason(end), "stack": frames(end)}
@@ -251,7 +286,7 @@ class Runner:
                 return STOPPED
             return LOAD_DEBUGGER if stopped["class"] in ("Halt", "HaltOnce", "Break") else LOAD_ERROR
         record["error"] = {"class": "", "text": reason(end), "stack": frames(end)}
-        if end["hang"]:
+        if end["hang"] or end["slow"]:
             return LOAD_HANG if loading else "hang"
         if crashed(end):
             return LOAD_CRASH if loading else "crash"
@@ -272,7 +307,7 @@ def crashed(end):
 
 
 def reason(end):
-    if end["hang"]:
+    if end["hang"] or end["slow"]:
         return "nothing happened any more"
     if end["memory"]:
         return "the image used all the memory that it may use"

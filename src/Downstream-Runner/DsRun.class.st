@@ -56,11 +56,36 @@ DsRun class >> runFile: aString [
 	Smalltalk snapshot: (request at: 'save' ifAbsent: [ false ]) andQuit: true
 ]
 
+{ #category : 'private' }
+DsRun >> allMethods [
+
+	^ self packages flatCollect: [ :each | each methods ]
+]
+
 { #category : 'testing' }
 DsRun >> canSpy: aCompiledMethod [
 	"A primitive is left alone: the VM looks for it by its number. A method that only answers an instance variable or a constant has a number too, but the VM needs it for nothing."
 
 	^ aCompiledMethod isPrimitive not or: [ aCompiledMethod isQuick ]
+]
+
+{ #category : 'loading' }
+DsRun >> change: aDictionary [
+	"Load a change to Pharo beside the project that is here already."
+
+	| start change |
+	journal phase: 'change'.
+	start := Time millisecondClockValue.
+	change := DsChange folder: (aDictionary at: 'folder') asFileReference.
+	[
+		(aDictionary at: 'unload') do: [ :each | change unload: each ].
+		(aDictionary at: 'load') do: [ :each | change load: each ].
+		change apply ]
+		on: Warning , Deprecation
+		do: [ :ex | self warned: ex ].
+	journal event: 'changed' with: {
+			('ms' -> (Time millisecondsSince: start)).
+			('undeclared' -> (self newUndeclaredUsedBy: self allMethods)) }
 ]
 
 { #category : 'testing' }
@@ -124,7 +149,7 @@ DsRun >> load: aDictionary [
 			('ms' -> (Time millisecondsSince: start)).
 			('commits' -> self commits).
 			('projects' -> self newProjects).
-			('undeclared' -> self newUndeclared) }
+			('undeclared' -> (self newUndeclaredUsedBy: self newMethods)) }
 ]
 
 { #category : 'loading' }
@@ -189,14 +214,14 @@ DsRun >> newProjects [
 ]
 
 { #category : 'private' }
-DsRun >> newUndeclared [
+DsRun >> newUndeclaredUsedBy: methods [
 	"A name that nothing defines any more, with the methods that use it."
 
 	^ (self undeclared reject: [ :each | stockUndeclared includes: each key ])
 		  collect: [ :each |
 				  OrderedDictionary new
 					  at: 'name' put: each key asString;
-					  at: 'users' put: (self usersOf: each);
+					  at: 'users' put: (self usersOf: each in: methods);
 					  yourself ]
 		  as: Array
 ]
@@ -255,6 +280,9 @@ DsRun >> run [
 			self load: spec.
 			self settle: 'after the load'.
 			self writeInventory ].
+	(self requestAt: 'change') ifNotNil: [ :spec |
+			self change: spec.
+			self settle: 'after the change' ].
 	(self requestAt: 'packages') ifNotNil: [ :patterns |
 			self runTestsOf: patterns.
 			self settle: 'after the tests' ].
@@ -380,10 +408,10 @@ DsRun >> undeclared [
 ]
 
 { #category : 'private' }
-DsRun >> usersOf: aVariable [
+DsRun >> usersOf: aVariable in: methods [
 
 	| users |
-	users := self newMethods select: [ :each | each hasLiteral: aVariable ].
+	users := methods select: [ :each | each hasLiteral: aVariable ].
 	^ (users
 		   collect: [ :each |
 				   '{1}>>{2}' format: {

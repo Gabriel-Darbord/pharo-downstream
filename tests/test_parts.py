@@ -118,8 +118,8 @@ class ReadJournalTest(unittest.TestCase):
 
     def read(self, events, loading=False, **end):
         made = {**record(), "load": {} if loading else {"ms": 1}, "hits": []}
-        end = {"hang": False, "code": 0, "memory": False, "crash": None, "output": "", **end}
-        outcome, ended_by = Runner.read(SimpleNamespace(ended=lambda *a: Runner.ended(None, *a)), events, end, made)
+        end = {"hang": False, "slow": False, "code": 0, "memory": False, "crash": None, "output": "", **end}
+        outcome, ended_by = Runner.read(SimpleNamespace(run_limit=9, ended=lambda *a: Runner.ended(None, *a)), events, end, made)
         return outcome, ended_by, made
 
     def test_completed(self):
@@ -133,6 +133,10 @@ class ReadJournalTest(unittest.TestCase):
             with self.subTest(name):
                 outcome, ended_by, made = self.read([{"event": "start", "test": "A"}], **end)
                 self.assertEqual((ended_by, made["tests"]["A"]["result"]), ("A", name))
+
+    def test_a_run_that_takes_too_long(self):
+        outcome, ended_by, made = self.read([{"event": "start", "test": "A"}], slow=True, code=137)
+        self.assertEqual((outcome, ended_by, made["tests"]), ("too-slow", None, {}))
 
     def test_load(self):
         stopped = {"event": "stopped", "class": "Error", "text": "gone", "stack": []}

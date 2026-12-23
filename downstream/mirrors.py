@@ -17,12 +17,12 @@ PAUSE = 2
 AGE = 24 * 3600
 
 
-def git(*arguments, check=True, cwd=None):
+def git(*arguments, check=True, binary=False):
     environment = {"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin", "LC_ALL": "C"}
-    done = subprocess.run(["git", *map(str, arguments)], capture_output=True, text=True, env=environment, cwd=cwd)
+    done = subprocess.run(["git", *map(str, arguments)], capture_output=True, env=environment)
     if check and done.returncode:
-        raise Problem(f"git {arguments[0]} fails: {done.stderr.strip()[-400:]}")
-    return done.stdout.strip()
+        raise Problem(f"git {arguments[0]} fails: {done.stderr.decode("utf-8", "replace").strip()[-400:]}")
+    return done.stdout if binary else done.stdout.decode("utf-8", "replace").strip()
 
 
 class Mirrors:
