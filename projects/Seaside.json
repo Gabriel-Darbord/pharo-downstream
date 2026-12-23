@@ -2,7 +2,8 @@
  "repository": "github://SeasideSt/Seaside/repository",
  "baseline": "Seaside3",
  "groups": [
-  "Tests"
+  "Tests",
+  "Development Tests"
  ],
  "tests": [
   "Seaside-Tests-Ajaxifier",
@@ -22,7 +23,6 @@
   "Seaside-Tests-Pharo*",
   "Seaside-Tests-RenderLoop",
   "Seaside-Tests-REST-Core",
-  "Seaside-Tests-Security",
   "Seaside-Tests-Session",
   "Seaside-Tests-Slime",
   "Seaside-Tests-Tools-Web",

@@ -65,6 +65,16 @@ class ExplainerTest(unittest.TestCase):
         self.assertEqual((confidence, text), (LIKELY, "the change removes the class variable `Loop` of `Driver`"))
         self.assertEqual(explained.causes(failure)[0].probe, {"kind": "classVariable", "class": "Driver", "name": "Loop"})
 
+    def test_removed_alias(self):
+        used = [{"name": n, "users": ["Reader>>read"]} for n in ("OldNode", "OldPragma")]
+        old = [{"kind": "global", "name": n, "class": f"{c} class", "alias": c} for n, c in (("OldNode", "Node"), ("OldPragma", "Pragma"))]
+        classes = [cls("Node"), cls("Pragma")]
+        explained = explainer([*classes, *old], classes, undeclared=used)
+        failure = error("Attempt to read undeclared variable OldPragma", stack=["Reader>>read"])
+        self.assertEqual([c.text for c in explained.causes(failure)],
+                         ["the change removes the name `OldPragma`, which was another name of the class `Pragma`"])
+        self.assertEqual(explained.causes(failure)[0].probe, {"kind": "alias", "name": "OldPragma", "target": "Pragma"})
+
     def test_added_method_that_the_project_overrides(self):
         before = [cls("Document"), method("Document", "printed", "printed ^ self title")]
         after = [cls("Document"), method("Document", "printed", "printed ^ self summary"), method("Document", "summary")]

@@ -101,7 +101,7 @@ def difference(a, b):
         "changedMethods": changed,
         "variables": sorted(variables, key=lambda v: (v["class"], v["name"])),
         "superclasses": sorted(supers, key=lambda s: s["class"]),
-        "removedGlobals": sorted(a.globals.keys() - b.globals.keys() - b.classes.keys()),
+        "removedGlobals": {n: a.globals[n].get("alias") for n in sorted(a.globals.keys() - b.globals.keys() - b.classes.keys())},
     }
 
 

@@ -27,7 +27,7 @@ PlantedBackgroundErrorTest class >> startFlushing [
 PlantedBackgroundErrorTest >> runCase [
 	"A TestCase waits for the processes that its test starts, and fails with them. This one starts a process that SUnit does not know, as a server or a timer would."
 
-	PlantedBackgroundErrorTest startFlushing.
+	self class startFlushing.
 	super runCase
 ]
 

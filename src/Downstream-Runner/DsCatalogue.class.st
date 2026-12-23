@@ -93,13 +93,17 @@ DsCatalogue >> writeClass: aClass in: aPackage [
 
 { #category : 'private' }
 DsCatalogue >> writeGlobals [
+	"The other name of a class, such as a deprecated alias, is a global too."
 
 	self class environment associations do: [ :each |
-			(each value isKindOf: Behavior) ifFalse: [
+			| className |
+			className := (each value isKindOf: Behavior) ifTrue: [ each value name asString ].
+			className = each key asString ifFalse: [
 					self writeLine: {
 							('kind' -> 'global').
 							('name' -> each key asString).
-							('class' -> (DsStack classNameOf: each value)) } ] ]
+							('class' -> (DsStack classNameOf: each value)).
+							('alias' -> className) } ] ]
 ]
 
 { #category : 'private' }

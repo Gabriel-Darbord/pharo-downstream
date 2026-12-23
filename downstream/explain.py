@@ -85,9 +85,9 @@ class Explainer:
         """A class, a class variable or a global that the project reads, and that is gone."""
         frames = {frame["method"] for frame in error.get("stack") or []}
         text = error.get("text") or ""
-        for name, users in self.undeclared.items():
-            if re.search(rf"\b{re.escape(name)}\b", text) or frames & set(users):
-                yield self.gone(name, users)
+        in_text = [name for name in self.undeclared if re.search(rf"\b{re.escape(name)}\b", text)]
+        for name in in_text or [name for name, users in self.undeclared.items() if frames & set(users)]:
+            yield self.gone(name, self.undeclared[name])
 
     def gone(self, name, users=()):
         owner = {user.split(">>")[0].removesuffix(" class") for user in users}
@@ -100,6 +100,10 @@ class Explainer:
         if name in self.change.removed_classes:
             return self.class_gone(name)
         if name in self.change.data["removedGlobals"]:
+            alias = self.change.data["removedGlobals"][name]
+            if alias:
+                return Cause(f"the change removes the name `{name}`, which was another name of the class `{alias}`", LIKELY,
+                             {"kind": "alias", "name": name, "target": alias}, name)
             return Cause(f"the change removes the global `{name}`", LIKELY, None, name)
         return Cause(f"`{name}` is not defined with the change, and what defined it is not known", GUESS, None, name)
 

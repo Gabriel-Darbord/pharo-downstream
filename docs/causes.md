@@ -17,6 +17,7 @@ Only the first two are said without the word "guess" in the report.
 | --- | --- |
 | a message is not understood, and the old image had a method for this receiver | the change removes or renames this method |
 | a method of the project reads a name that nothing defines any more | the change removes this class, global or class variable |
+| the same, and the name was a second name of a class, such as a deprecated alias | the change removes this name |
 | a class of the project uses an instance variable that its superclass no longer has | the change removes this variable |
 | the text of the error names a class or a method that is gone | the change removes or renames it |
 | the change adds a method, the project already has one with the same name in a subclass, and the failure goes through it | the method of the project takes the place of the new one |

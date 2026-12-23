@@ -133,7 +133,9 @@ def run_comparison(options, without, with_change):
     print(page.read_text(encoding="utf-8").split("\n## All projects")[0].strip())
     near = os.path.relpath(page)
     print(f"\nreport: {page if near.startswith('..') else near}")
-    return 1 if any(r.get("new") or r.get("used", {}).get("new") for r in results) else 0
+    if any(r.get("new") or r.get("used", {}).get("new") for r in results):
+        return 1
+    return 2 if all("skipped" in r for r in results) else 0
 
 
 def search_build(options):
@@ -150,7 +152,7 @@ def search_build(options):
 
     def compare(good, bad, out):
         comparison = Comparison(runner, builds.build(good, series), builds.build(bad, series), out, repeat=options.repeat,
-                                confirm=options.confirm, jobs=options.jobs, log=log)
+                                confirm=options.confirm and out.name != "ends", jobs=options.jobs, log=log)
         out.mkdir(parents=True, exist_ok=True)
         results = comparison.run(comparison.open([(project, commit)], refresh=out.name == "ends"))
         write_report(out, comparison, results)

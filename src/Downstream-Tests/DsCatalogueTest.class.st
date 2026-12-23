@@ -36,6 +36,24 @@ DsCatalogueTest >> testMethodSaysItsSource [
 ]
 
 { #category : 'tests' }
+DsCatalogueTest >> testOtherNameOfAClassIsAGlobal [
+
+	| text |
+	self class environment at: #DsOldNameOfSample put: DsSample.
+	text := [ String streamContents: [ :s | (DsCatalogue on: s) writeGlobals ] ] ensure: [
+		        self class environment removeKey: #DsOldNameOfSample ].
+	self
+		assert:
+		(text lines collect: [ :each | STONJSON fromString: each ] thenSelect: [ :each | (each at: 'name') = 'DsOldNameOfSample' ])
+			first
+		equals: (Dictionary newFrom: {
+					 ('kind' -> 'global').
+					 ('name' -> 'DsOldNameOfSample').
+					 ('class' -> 'DsSample class').
+					 ('alias' -> 'DsSample') })
+]
+
+{ #category : 'tests' }
 DsCatalogueTest >> testOwnPackagesAreLeftOut [
 
 	self assertEmpty: (self entriesOf: 'Downstream-Runner')
