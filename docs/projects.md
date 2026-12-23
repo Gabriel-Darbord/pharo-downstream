@@ -41,7 +41,6 @@ The aim was about thirty projects that use different parts of Pharo, and not the
 - it loads and runs its tests in at least one of Pharo 13, 14 and 15, without an account and without a service;
 - it uses something that the others do not: the compiler, contexts, traits, widgets, sockets, files, native libraries, code generation, or a large tree of dependencies.
 
-
 Tests that need the network fail in the container, on both sides. Such a test is never news.
 
 ## What is left out, and why
@@ -52,7 +51,7 @@ Tests that need the network fail in the container, on both sides. Such a test is
 | Magritte | its baseline reads `RPackageOrganizer`, which was gone before Pharo 13 |
 | TaskIt | it loads, but 170 of its 172 tests fail in Pharo 13 |
 | ViennaTalk | its load downloads files from the network by itself |
-| Seaside with Parasol | Parasol needs the driver of a browser. The rest of Seaside is on the list |
+| Parts of Seaside: Parasol and Security | Parasol needs the driver of a browser, and Security needs Cryptography. The other tests of Seaside are on the list |
 | PharoJS with its bridge | these tests need Node or a browser. The translator is on the list |
 | Drivers of databases such as PostgreSQL and MongoDB | they need a server. Voyage is on the list with its memory back end |
 | Projects that call a paid service | they need an account |
