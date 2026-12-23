@@ -1,0 +1,14 @@
+{
+ "repository": "github://moosetechnology/Famix/src",
+ "baseline": "Famix",
+ "tests": [
+  "Famix-*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "tools",
+ "why": "Models of source code, made of thousands of generated classes and traits."
+}

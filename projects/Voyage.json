@@ -1,0 +1,17 @@
+{
+ "repository": "github://pharo-nosql/voyage/mc",
+ "baseline": "Voyage",
+ "groups": [
+  "memory tests"
+ ],
+ "tests": [
+  "Voyage-*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "data",
+ "why": "Object persistence. Only its part in memory is loaded: the others need a database server."
+}

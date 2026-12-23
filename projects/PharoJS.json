@@ -1,0 +1,19 @@
+{
+ "repository": "github://PharoJS/PharoJS/Pharo",
+ "baseline": "PharoJS",
+ "groups": [
+  "Transpiler",
+  "Tests"
+ ],
+ "tests": [
+  "PharoJs-Base-Transpiler-Tests",
+  "PharoJs-Base-Transpiler-Optimizations-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "language extension",
+ "why": "Translates Pharo code to JavaScript."
+}

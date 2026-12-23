@@ -1,0 +1,18 @@
+{
+ "repository": "github://Evref-BL/MCP/src",
+ "baseline": "MCP",
+ "groups": [
+  "Core",
+  "Tests"
+ ],
+ "tests": [
+  "MCP-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "tools",
+ "why": "A server through which a program reads and changes the image."
+}

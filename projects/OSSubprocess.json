@@ -1,0 +1,14 @@
+{
+ "repository": "github://pharo-contributions/OSSubprocess/repository",
+ "baseline": "OSSubprocess",
+ "tests": [
+  "OSSubprocess-Tests-Unit"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "tools",
+ "why": "Processes of the operating system, through the foreign function interface."
+}

@@ -1,0 +1,15 @@
+{
+ "repository": "github://ba-st/Chalten/source",
+ "baseline": "Chalten",
+ "groups": [
+  "CI"
+ ],
+ "tests": [
+  "Chalten-*"
+ ],
+ "pharo": [
+  13
+ ],
+ "kind": "data",
+ "why": "Calendars and points in time, beside those of Pharo."
+}

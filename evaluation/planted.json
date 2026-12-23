@@ -1,0 +1,114 @@
+{
+ "about": "Small planted projects, one planted change, and what the tool must say about each. Written before the tool ran on them. All parts of the change are in the same image, so that the tool also has to tell them apart.",
+ "cases": [
+  {
+   "case": "a removed method",
+   "project": "RemovedMethod",
+   "change": "removes PlantedAccount>>#total",
+   "new": [["test", "PlantedRemovedMethodTest>>#testTotal", "error"]],
+   "cause": "the change removes the method `PlantedAccount>>#total`",
+   "confidence": "likely"
+  },
+  {
+   "case": "a renamed class",
+   "project": "RenamedClass",
+   "change": "renames the class PlantedLedger to PlantedBook",
+   "new": [["test", "PlantedRenamedClassTest>>#testSize", "error"], ["undeclared", "PlantedLedger", "undeclared"]],
+   "cause": "the change renames the class `PlantedLedger` to `PlantedBook`",
+   "confidence": "likely"
+  },
+  {
+   "case": "a changed answer",
+   "project": "ChangedAnswer",
+   "change": "PlantedRate>>#percent answers 25 and no longer 20",
+   "new": [["test", "PlantedChangedAnswerTest>>#testTax", "failure"]],
+   "cause": "the change rewrites `PlantedRate>>#percent`, which the failing test runs",
+   "confidence": "guess"
+  },
+  {
+   "case": "an override that a project already has: it now takes the place of a method that the change adds",
+   "project": "Override",
+   "change": "adds PlantedDocument>>#summary and makes PlantedDocument>>#printed send it; the project has a subclass with another #summary",
+   "new": [["test", "PlantedOverrideTest>>#testPrinted", "error"]],
+   "cause": "the change adds `PlantedDocument>>#summary`, and the project already has `PlantedLetter>>#summary`, which now takes its place",
+   "confidence": "likely"
+  },
+  {
+   "case": "an override that a project already has: it hides the change",
+   "project": "HiddenChange",
+   "change": "PlantedMeasure>>#currency answers another text; the project adds its own #currency to the subclass PlantedRate",
+   "new": []
+  },
+  {
+   "case": "a failure that existed before",
+   "project": "OldFailure",
+   "change": "nothing that the project uses",
+   "new": [],
+   "old": [["test", "PlantedOldFailureTest>>#testAnswer", "failure"]]
+  },
+  {
+   "case": "a test that fails at random",
+   "project": "RandomFailure",
+   "change": "nothing that the project uses; each of its 16 tests fails about once in four runs",
+   "new": [],
+   "unstable": true
+  },
+  {
+   "case": "a load error",
+   "project": "LoadError",
+   "change": "removes PlantedSetup class>>#prepare, which a class of the project sends when it is initialized",
+   "new": [["load", "LoadError", "load-error"]],
+   "cause": "the change removes the method `PlantedSetup class>>#prepare`",
+   "confidence": "likely"
+  },
+  {
+   "case": "an endless loop that can be stopped from inside the image",
+   "project": "EndlessLoop",
+   "change": "PlantedCounter>>#next no longer counts",
+   "new": [["test", "PlantedEndlessLoopTest>>#testToTheEnd", "timeout"]],
+   "cause": "the change rewrites `PlantedCounter>>#next`, which",
+   "confidence": "guess"
+  },
+  {
+   "case": "an endless loop that stops the whole image",
+   "project": "FrozenImage",
+   "change": "PlantedLock>>#acquire never ends, and lets no other process run",
+   "new": [["test", "PlantedFrozenImageTest>>#testAcquire", "hang"]],
+   "cause": "the change rewrites `PlantedLock>>#acquire`, which",
+   "confidence": "guess"
+  },
+  {
+   "case": "a crash of the VM",
+   "project": "Crash",
+   "change": "PlantedMemory>>#read reads an address that is not mapped",
+   "new": [["test", "PlantedCrashTest>>#testRead", "crash"]],
+   "cause": "the change rewrites `PlantedMemory>>#read`, which",
+   "confidence": "guess"
+  },
+  {
+   "case": "an error in a background process",
+   "project": "BackgroundError",
+   "change": "removes PlantedLogger>>#flush, which a process of the project sends; its only test passes",
+   "new": [["background", "PlantedLogger>>#flush", "background"]],
+   "cause": "the change removes the method `PlantedLogger>>#flush`",
+   "confidence": "likely"
+  },
+  {
+   "case": "a test resource that the change breaks",
+   "project": "ResourceSetUp",
+   "change": "removes PlantedAccount>>#total, which the set up of a test resource sends, so that no test of the class starts",
+   "new": [["test", "PlantedResourceSetUpTest>>#testNumber", "error"], ["test", "PlantedResourceSetUpTest>>#testTotal", "error"]],
+   "cause": "the change removes the method `PlantedAccount>>#total`",
+   "confidence": "likely"
+  },
+  {
+   "case": "a test resource that is never available, and after it a test class that the change breaks",
+   "project": "AbsentResource",
+   "change": "removes PlantedAccount>>#total, which only the second class sends",
+   "new": [["test", "PlantedAfterResourceTest>>#testTotal", "error"]],
+   "old": [["test", "PlantedAbsentResourceTest>>#testServer", "error"]],
+   "cause": "the change removes the method `PlantedAccount>>#total`",
+   "confidence": "likely"
+  }
+ ]
+}

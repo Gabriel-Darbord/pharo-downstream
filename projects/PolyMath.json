@@ -1,0 +1,14 @@
+{
+ "repository": "github://PolyMathOrg/PolyMath/src",
+ "baseline": "PolyMath",
+ "tests": [
+  "Math-*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "data",
+ "why": "Numerical methods: numbers, matrices, random numbers."
+}

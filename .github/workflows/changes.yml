@@ -1,0 +1,49 @@
+name: Changes
+
+# Tells which checks read what a change touches, for the workflows that call
+# it, so that the lists are written once.
+on:
+  workflow_call:
+    outputs:
+      image:
+        description: Whether the jobs that run in an image read any path the change touches.
+        value: ${{ jobs.changes.outputs.image }}
+      tool:
+        description: Whether the jobs of the command line read any path the change touches.
+        value: ${{ jobs.changes.outputs.tool }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.changes.outputs.image }}
+      tool: ${{ steps.changes.outputs.tool }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Each list holds the paths that its jobs never read. Any other path runs
+      # both, and so does a run with no base to compare with (a new branch).
+      # --no-renames lists both sides of a move.
+      - name: Tell which checks read what changed
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          UNREAD_BY_IMAGE: '^(.*\.md|docs/.*|downstream/.*|evaluation/.*|tests/.*|projects/.*|container/.*|LICENSE|\.gitignore)$'
+          UNREAD_BY_TOOL: '^(.*\.md|docs/.*|\.smalltalk\.ston|\.project|LICENSE|\.gitignore)$'
+        run: |
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            printf 'image=true\ntool=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --no-renames --name-only "$BASE" "$GITHUB_SHA")
+          image=$(grep -vE "$UNREAD_BY_IMAGE" <<< "$changed" || true)
+          tool=$(grep -vE "$UNREAD_BY_TOOL" <<< "$changed" || true)
+          if [ -n "$image" ]; then echo 'image=true'; else echo 'image=false'; fi >> "$GITHUB_OUTPUT"
+          if [ -n "$tool" ]; then echo 'tool=true'; else echo 'tool=false'; fi >> "$GITHUB_OUTPUT"

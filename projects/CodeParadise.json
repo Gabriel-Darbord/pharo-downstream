@@ -1,0 +1,13 @@
+{
+ "repository": "github://ErikOnBike/CodeParadise/repository",
+ "baseline": "CodeParadise",
+ "tests": [
+  "CodeParadise-*Tests"
+ ],
+ "pharo": [
+  13,
+  14
+ ],
+ "kind": "language extension",
+ "why": "Sends compiled code to another virtual machine."
+}

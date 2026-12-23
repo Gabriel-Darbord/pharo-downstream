@@ -1,0 +1,37 @@
+{
+  "written": "2026-12-23, before any part of the tool existed",
+  "given": [
+    {"id": "bloc-event-loop", "project": "Bloc", "address": "github.com/pharo-graphics/Bloc", "commit": "badee14273", "fixed": "f11de9470e", "pharo": "15", "without": 170, "with": 171,
+     "cause": "#20326 removed the class variable EventLoopProcess, which an extension method of Bloc reads",
+     "reference": "https://github.com/pharo-graphics/Bloc/issues/923"},
+    {"id": "chatpharo-do-one-cycle", "project": "chatpharo", "address": "github.com/pharo-llm/chatpharo", "commit": "eaf5fdd871", "fixed": "c2f217bfdd", "pharo": "15", "without": 203, "with": 204,
+     "cause": "5b6700099c removed WorldMorph class>>#doOneCycle",
+     "reference": "https://github.com/pharo-llm/chatpharo/pull/452"}
+  ],
+  "found": [
+    {"id": "mutalk-selector-node", "project": "MuTalk", "address": "github.com/pharo-contributions/mutalk", "commit": "aae64d6", "fixed": "0695b39772", "pharo": "14", "without": 464, "with": 465,
+     "cause": "39a257316b stopped wrapping a Symbol given as selector of a message node in a selector node",
+     "reference": "https://github.com/pharo-contributions/mutalk/commit/0695b39772"},
+    {"id": "mutalk-suite-announcer", "project": "MuTalk", "address": "github.com/pharo-contributions/mutalk", "commit": "aae64d6", "fixed": "0695b39772", "pharo": "14", "without": 344, "with": 346,
+     "cause": "59e286b1bc made TestSuite send announcer, prepareToRunOn: and cleanAfterRunOn: to its tests, which MTTestCaseReference does not understand",
+     "reference": "https://github.com/pharo-contributions/mutalk/commit/0695b39772"},
+    {"id": "seaside-temp-names", "project": "Seaside", "address": "github.com/SeasideSt/Seaside", "commit": "7d52dbc9", "fixed": null, "pharo": "14", "without": 188, "with": 189,
+     "cause": "97a152cc6f removed Context>>#tempNames",
+     "reference": "https://github.com/SeasideSt/Seaside/issues/1528"},
+    {"id": "openponk-temp-names", "project": "OpenPonk", "address": "github.com/OpenPonk/openponk", "commit": "69c37a02", "fixed": "b02ea52400", "pharo": "14", "without": 188, "with": 189,
+     "cause": "97a152cc6f removed Context>>#tempNames",
+     "reference": "https://github.com/OpenPonk/openponk/commit/b02ea52400"},
+    {"id": "codeparadise-remove-method", "project": "CodeParadise", "address": "github.com/ErikOnBike/CodeParadise", "commit": "e844177", "fixed": "f0926650d3", "pharo": "14", "without": 556, "with": 557,
+     "cause": "3d75c383ef gave Behavior>>#removeMethod: a new implementation, which an extension method of the project replaces: endless recursion",
+     "reference": "https://github.com/ErikOnBike/CodeParadise/commit/f0926650d3"},
+    {"id": "methodproxies-node-alias", "project": "MethodProxies", "address": "github.com/pharo-contributions/MethodProxies", "commit": "f68201c", "fixed": "b598d5ebd1", "pharo": "15", "without": 257, "with": 260,
+     "cause": "0d70b07bdf removed the deprecated aliases, such as RBPragmaNode",
+     "reference": "https://github.com/pharo-contributions/MethodProxies/pull/45"},
+    {"id": "mcp-formatted-code", "project": "MCP", "address": "github.com/Evref-BL/MCP", "commit": "f21d152d", "fixed": "0d29015ef3", "pharo": "15", "without": 164, "with": 165,
+     "cause": "5889c0af8e deprecated OCProgramNode>>#formattedCodeIn:, whose warning the project reports",
+     "reference": "https://github.com/Evref-BL/MCP/pull/442"},
+    {"id": "mcp-gone-checkout", "project": "MCP", "address": "github.com/Evref-BL/MCP", "commit": "c3548da7", "fixed": "fb44850f5e", "pharo": "15", "without": 159, "with": 160,
+     "cause": "Iceberg answers LGitRepositoryNotFound where it answered NotFound for a repository whose folder is gone",
+     "reference": "https://github.com/Evref-BL/MCP/pull/434"}
+  ]
+}

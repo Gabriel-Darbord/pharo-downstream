@@ -1,0 +1,15 @@
+{
+ "repository": "github://ba-st/Stargate/source",
+ "baseline": "Stargate",
+ "groups": [
+  "CI"
+ ],
+ "tests": [
+  "Stargate-*"
+ ],
+ "pharo": [
+  13
+ ],
+ "kind": "web",
+ "why": "REST and JSON-RPC services with metrics, on several libraries of the same organisation."
+}

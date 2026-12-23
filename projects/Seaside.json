@@ -1,0 +1,43 @@
+{
+ "repository": "github://SeasideSt/Seaside/repository",
+ "baseline": "Seaside3",
+ "groups": [
+  "Tests",
+  "Development Tests"
+ ],
+ "tests": [
+  "Seaside-Tests-Ajaxifier",
+  "Seaside-Tests-Canvas",
+  "Seaside-Tests-Component",
+  "Seaside-Tests-Core",
+  "Seaside-Tests-Development",
+  "Seaside-Tests-Email",
+  "Seaside-Tests-Environment",
+  "Seaside-Tests-Examples",
+  "Seaside-Tests-FileSystem",
+  "Seaside-Tests-Flow",
+  "Seaside-Tests-Functional",
+  "Seaside-Tests-HotwireTurbo",
+  "Seaside-Tests-JSON",
+  "Seaside-Tests-Microdown",
+  "Seaside-Tests-Pharo*",
+  "Seaside-Tests-RenderLoop",
+  "Seaside-Tests-REST-Core",
+  "Seaside-Tests-Session",
+  "Seaside-Tests-Slime",
+  "Seaside-Tests-Tools-Web",
+  "Seaside-Tests-UTF8",
+  "Seaside-Tests-WebComponents",
+  "Seaside-Tests-Welcome",
+  "JQuery-Tests*",
+  "Javascript-Tests*",
+  "RSS-Tests*",
+  "Prototype-Tests*"
+ ],
+ "pharo": [
+  13,
+  14
+ ],
+ "kind": "web",
+ "why": "A web framework that keeps a session as a continuation, so it depends on contexts."
+}

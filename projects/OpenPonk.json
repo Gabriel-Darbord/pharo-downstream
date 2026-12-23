@@ -1,0 +1,15 @@
+{
+ "repository": "github://OpenPonk/openponk/repository",
+ "baseline": "OpenPonk",
+ "groups": [
+  "dev"
+ ],
+ "tests": [
+  "OpenPonk*"
+ ],
+ "pharo": [
+  14
+ ],
+ "kind": "user interface",
+ "why": "A diagram editor on Roassal, Spec and Morphic."
+}

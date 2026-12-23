@@ -1,0 +1,15 @@
+{
+ "repository": "github://pharo-contributions/XML-XMLParser/src",
+ "baseline": "XMLParser",
+ "tests": [
+  "XML-*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "quick": true,
+ "kind": "parsing",
+ "why": "Many projects read XML with it."
+}

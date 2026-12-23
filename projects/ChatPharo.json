@@ -1,0 +1,15 @@
+{
+ "repository": "github://pharo-llm/chatpharo/src",
+ "baseline": "AIChatPharo",
+ "tests": [
+  "AI-ChatPharo*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "quick": true,
+ "kind": "tools",
+ "why": "A chat window with tools that read and change the image."
+}

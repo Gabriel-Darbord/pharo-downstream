@@ -1,0 +1,15 @@
+{
+ "repository": "github://svenvc/NeoJSON/repository",
+ "baseline": "NeoJSON",
+ "tests": [
+  "Neo-JSON*"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "quick": true,
+ "kind": "data",
+ "why": "JSON. Many projects need it."
+}

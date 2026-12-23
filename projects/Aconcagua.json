@@ -1,0 +1,15 @@
+{
+ "repository": "github://ba-st/Aconcagua/source",
+ "baseline": "Aconcagua",
+ "groups": [
+  "CI"
+ ],
+ "tests": [
+  "Aconcagua-*"
+ ],
+ "pharo": [
+  13
+ ],
+ "kind": "data",
+ "why": "Quantities with units, which extend the arithmetic of Pharo."
+}

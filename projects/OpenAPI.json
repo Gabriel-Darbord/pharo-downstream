@@ -1,0 +1,13 @@
+{
+ "repository": "github://zweidenker/OpenAPI/source",
+ "baseline": "OpenAPI",
+ "tests": [
+  "OpenAPI-*"
+ ],
+ "pharo": [
+  13,
+  15
+ ],
+ "kind": "web",
+ "why": "Builds a REST interface from its description."
+}

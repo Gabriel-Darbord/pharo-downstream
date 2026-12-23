@@ -1,0 +1,91 @@
+name: CI
+
+# Every push and pull request runs this workflow, so its gate always reports.
+# changes.yml tells which checks read what the change touches; the others are
+# skipped whole and take no runner. The jobs that no merge waits for run in
+# optional.yml.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    uses: ./.github/workflows/changes.yml
+
+  image:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        smalltalk: [ Pharo64-13, Pharo64-14 ]
+    name: ${{ matrix.smalltalk }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hpi-swa/setup-smalltalkCI@c0a3a3b942ac515b6c3846ca2f65802d353757ef # 1.6.3
+        with:
+          smalltalk-image: ${{ matrix.smalltalk }}
+      - run: smalltalkci -s ${{ matrix.smalltalk }}
+        shell: bash
+        timeout-minutes: 15
+
+  # The command line on the oldest Python that it supports and on a new one.
+  tool:
+    needs: changes
+    if: needs.changes.outputs.tool == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        python: [ '3.12', '3.14' ]
+    name: Python ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest
+
+  # Two small projects of this repository, in containers: one that the planted
+  # change breaks, and one that failed before.
+  planted:
+    name: Two planted projects
+    needs: changes
+    if: needs.changes.outputs.tool == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOWNSTREAM_HOME: ${{ github.workspace }}/.store
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The image and the VM come from files.pharo.org once, and not in each run.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .store/downloads
+            .store/listings
+          key: pharo-14-830
+      - run: python3 -m evaluation.planted RemovedMethod OldFailure --image 14-830 --repeat 2 --confirm --jobs 2
+      - if: always()
+        run: cat downstream-reports/planted/*/report.md >> "$GITHUB_STEP_SUMMARY"
+
+  # The one check to require: it passes when every job above passed, or was
+  # skipped because the change touches nothing that it checks. A skipped matrix
+  # job reports under its unexpanded name, so requiring the matrix's own names
+  # would wait forever.
+  gate:
+    name: All jobs passed
+    needs: [changes, image, tool, planted]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check every job
+        run: test "${{ needs.changes.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}" = true

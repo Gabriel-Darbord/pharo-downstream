@@ -1,0 +1,15 @@
+{
+ "repository": "github://moosetechnology/MoTion/src",
+ "baseline": "MoTion",
+ "tests": [
+  "MoTion-Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "quick": true,
+ "kind": "language extension",
+ "why": "Pattern matching for objects."
+}

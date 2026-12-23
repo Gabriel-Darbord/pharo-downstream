@@ -1,0 +1,15 @@
+{
+ "repository": "github://ba-st/Buoy/source",
+ "baseline": "Buoy",
+ "groups": [
+  "CI"
+ ],
+ "tests": [
+  "Buoy-*"
+ ],
+ "pharo": [
+  13
+ ],
+ "kind": "language extension",
+ "why": "Extensions of collections, exceptions and classes that other libraries use."
+}

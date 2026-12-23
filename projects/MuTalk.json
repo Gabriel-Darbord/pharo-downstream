@@ -1,0 +1,14 @@
+{
+ "repository": "github://pharo-contributions/mutalk/src",
+ "baseline": "MuTalk",
+ "tests": [
+  "MuTalk-*Tests"
+ ],
+ "pharo": [
+  13,
+  14,
+  15
+ ],
+ "kind": "tools",
+ "why": "Mutation testing: it changes methods and runs tests in the image."
+}
