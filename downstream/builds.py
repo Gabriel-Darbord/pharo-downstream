@@ -1,25 +1,30 @@
 """Images: the builds of files.pharo.org, the image of a pull request, or a file."""
 
-import json
 import re
 import time
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .fetch import download, read_url
+from .fetch import download, read_json_url, read_url
 from .store import Problem, digest_of_files
 
 FILES = "https://files.pharo.org"
 JENKINS = "https://ci.inria.fr/pharo-ci-jenkins2/job/Test%20pending%20pull%20request%20and%20branch%20Pipeline/job"
 BUILD_FILE = re.compile(r'href="(Pharo[\d.]+-SNAPSHOT\.build\.(\d+)\.sha\.([0-9a-f]+)\.arch\.64bit\.zip)"')
 BUILD_NAME = re.compile(r"(?:(\d\d)(?:\.0)?-)?(\d{1,4}|latest)")
+MERGED = re.compile(r"Obtained Jenkinsfile from ([0-9a-f]{40})\+([0-9a-f]{40}) ")
+LOG_HEAD = 20_000
 LISTING_AGE = 6 * 3600
 
 
 @dataclass(frozen=True)
 class Image:
-    """An unpacked image. `key` names it in the store, `label` in a report."""
+    """An unpacked image. `key` names it in the store, `label` in a report.
+
+    `merged` has the two commits that Jenkins merged for the image of a pull request: its last one, and the base. The
+    merge itself is on no server.
+    """
 
     key: str
     label: str
@@ -29,6 +34,7 @@ class Image:
     build: int = 0
     url: str = ""
     file: str = ""
+    merged: tuple = ()
 
     @property
     def file_name(self):
@@ -118,7 +124,7 @@ class Builds:
         A merged one has the build of its merge commit and the build before it. For an open one, Jenkins keeps an
         image for a while. The image without the change is the build of the commit that Jenkins merged it into.
         """
-        data = json.loads(read_url(self.store, f"https://api.github.com/repos/pharo-project/pharo/pulls/{number}"))
+        data = read_json_url(self.store, f"https://api.github.com/repos/pharo-project/pharo/pulls/{number}")
         series = re.sub(r"\D.*", "", data["base"]["ref"].removeprefix("Pharo"))
         if not series:
             raise Problem(f"pull request {number} is for the branch {data['base']['ref']}, which has no builds")
@@ -131,26 +137,28 @@ class Builds:
                               "Give the two build numbers around it")
             before = [n for n in listing if n < numbers[0] and listing[n][0] != listing[numbers[0]][0]]
             return self.build(before[-1], series), self.build(numbers[0], series)
-        return self.open_pull_request(number, series, listing, data)
+        return self.open_pull_request(number, series, listing, data["base"]["sha"])
 
-    def open_pull_request(self, number, series, listing, data):
+    def open_pull_request(self, number, series, listing, base):
         job = f"{JENKINS}/PR-{number}"
         try:
-            answer = json.loads(read_url(self.store, f"{job}/api/json?tree=builds[number,artifacts[relativePath,fileName]]"))
+            answer = read_json_url(self.store, f"{job}/api/json?tree=builds[number,artifacts[relativePath,fileName]]")
         except Problem as problem:
-            raise Problem(f"Jenkins has no build of pull request {number} any more ({problem})") from problem
+            raise Problem(f"Jenkins gives no build of pull request {number}: {problem}") from problem
         for build in answer.get("builds", []):
             for artifact in build["artifacts"]:
                 if re.fullmatch(rf"Pharo{series}\.0-PR-64bit-[0-9a-f]+\.zip", artifact["fileName"]):
                     url = f"{job}/{build['number']}/artifact/{artifact['relativePath']}"
                     name = f"PR-{number}-{build['number']}-{artifact['fileName']}"
                     archive = download(self.store, url, self.store.folder("downloads") / name)
-                    with_change = self.from_zip(archive, url)
-                    return self.base_of(data, series, listing), with_change
+                    log = read_url(self.store, f"{job}/{build['number']}/consoleText", LOG_HEAD).decode(errors="replace")
+                    merged = MERGED.search(log)
+                    with_change = replace(self.from_zip(archive, url), label=f"pull request {number}", merged=merged.groups() if merged else ())
+                    return self.base_of(merged[2] if merged else base, series, listing), with_change
         raise Problem(f"Jenkins keeps no image of pull request {number} any more. Give two images instead")
 
-    def base_of(self, data, series, listing):
-        base = data["base"]["sha"]
+    def base_of(self, base, series, listing):
+        """Answer the build of the commit `base`. Not every commit has one, so the newest build stands in for it."""
         for number, (sha, _) in listing.items():
             if base.startswith(sha):
                 return self.build(number, series)

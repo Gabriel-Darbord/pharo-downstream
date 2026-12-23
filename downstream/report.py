@@ -28,7 +28,10 @@ def markdown(data):
         blocks += ["## Repaired", "\n".join(repaired_line(r) for r in repaired)]
     used = [r for r in results if r.get("used", {}).get("new") or r.get("used", {}).get("hidden")]
     if data.get("used"):
-        blocks += ["## In a used image", USED + ("" if used else "\n\nNothing differs from a new image."), *map(used_text, used)]
+        failed = [f"- {r['project']}: {r['used']['failed']}" for r in results if "failed" in r.get("used", {})]
+        same = not used and any("outcome" in r.get("used", {}) for r in results)
+        blocks += ["## In a used image", USED + ("\n\nNothing differs from a new image." if same else ""), *map(used_text, used)]
+        blocks += ["Not compared:\n\n" + "\n".join(failed)] if failed else []
     unstable = [r for r in results if r.get("unstable")]
     if unstable:
         blocks += ["## Put aside", "These change from run to run. The counts say how often each one failed.", unstable_table(unstable)]
@@ -46,6 +49,8 @@ def title(data):
 
 def headline(results, broken):
     compared = [r for r in results if "skipped" not in r]
+    if not compared:
+        return "**Nothing was compared.** The reasons are below."
     if not broken:
         return f"**Nothing new.** {plural(len(compared), 'project')} compared."
     causes = sum(len(r["groups"]) for r in broken)
@@ -85,8 +90,6 @@ def script_note(group):
         return ", which fails in a stock image with the change and passes in one without it"
     if checked:
         return ", which does **not** show it in a stock image"
-    if group["scope"] == "order":
-        return ". The test fails only after other tests, so the script may pass"
     return ""
 
 

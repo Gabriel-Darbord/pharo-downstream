@@ -131,7 +131,8 @@ def run_comparison(options, without, with_change):
     results = comparison.run(projects)
     page = write_report(comparison.folder, comparison, results)
     print(page.read_text(encoding="utf-8").split("\n## All projects")[0].strip())
-    print(f"\nreport: {os.path.relpath(page)}")
+    near = os.path.relpath(page)
+    print(f"\nreport: {page if near.startswith('..') else near}")
     return 1 if any(r.get("new") or r.get("used", {}).get("new") for r in results) else 0
 
 

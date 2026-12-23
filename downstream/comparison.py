@@ -125,7 +125,12 @@ class Comparison:
         }
         result["groups"] = self.explain(project, work, records, loaded, verdict["new"]) if verdict["new"] else []
         if self.used and loaded[0]:
-            result["used"] = self.compare_used(project, work, records, loaded)
+            try:
+                result["used"] = self.compare_used(project, work, records, loaded)
+            except Problem as problem:
+                if self.runner.sandbox.stopping:
+                    raise
+                result["used"] = {"failed": str(problem)}
         return result
 
     def compare_used(self, project, work, records, loaded):

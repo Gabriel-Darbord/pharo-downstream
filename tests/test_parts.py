@@ -1,10 +1,12 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
 from downstream.builds import Builds, series_of
+from downstream.fetch import read_json_url
 from downstream.explain import LIKELY, Cause, Group
 from downstream.mirrors import Mirrors
 from downstream.projects import Project, choose, read_projects
@@ -94,6 +96,17 @@ class BuildsTest(WithStore):
         self.assertEqual(series_of(folder), "15")
 
 
+class FetchTest(WithStore):
+
+    def test_a_busy_server_is_asked_again(self):
+        with mock.patch("downstream.fetch.read_url", side_effect=["<h1>Serveur occup\xe9</h1>".encode("latin-1"), b'{"a": 1}']):
+            self.assertEqual(read_json_url(self.store, "https://x", pause=0), {"a": 1})
+
+    def test_a_server_that_stays_busy_is_a_problem(self):
+        with mock.patch("downstream.fetch.read_url", return_value=b"<h1>Busy</h1>"), self.assertRaisesRegex(Problem, "busy"):
+            read_json_url(self.store, "https://x", pause=0)
+
+
 class ProjectsTest(unittest.TestCase):
 
     def test_the_list_reads(self):
@@ -171,11 +184,11 @@ class ScriptTest(unittest.TestCase):
 
     project = Project("Bloc", "github://pharo-graphics/Bloc:master/src", "Bloc", ["Bloc*"], groups=["Core"], commit="badee14273")
 
-    def write(self, finding):
+    def write(self, *findings, scope="test"):
         made = record()
         made["load"]["commits"] = [{"name": "A", "url": "file:///mirrors/github.com/o/a.git", "commit": "f" * 40}]
         made["load"]["projects"] = [{"name": "A", "repository": "github://o/a:v1/src"}, {"name": "Bloc", "repository": "x"}]
-        return write_script(self.project, made, Group([finding], [Cause("the change removes `it's`", LIKELY)]), ["old", "new"])
+        return write_script(self.project, made, Group(list(findings), [Cause("the change removes `it's`", LIKELY)], scope=scope), ["old", "new"])
 
     def test_script_of_a_test(self):
         file, text = self.write({"kind": "test", "name": "FooTest>>#testBar", "error": error()})
@@ -184,6 +197,15 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("github://pharo-graphics/Bloc:badee14273/src", text)
         self.assertIn("printString = 'FooTest>>#testBar'", text)
         self.assertIn("load: #( 'Core' )", text)
+
+    def test_a_test_that_fails_only_after_others(self):
+        test = {"kind": "test", "name": "FooTest>>#testBar", "error": error()}
+        _, text = self.write(test, scope="order")
+        self.assertIn("#( 'Bloc*' )", text)
+        self.assertIn("printString = 'FooTest>>#testBar'", text)
+        file, text = self.write(test, {"kind": "undeclared", "name": "Gone", "error": error()}, scope="order")
+        self.assertEqual(file, "Bloc-Gone.st")
+        self.assertIn("includesKey: #Gone", text)
 
     def test_script_of_a_load(self):
         _, text = self.write({"kind": "load", "name": "Bloc", "error": error(result="load-error")})

@@ -6,16 +6,15 @@ and loaded in an image that holds the project already, as a developer does who c
 """
 
 import io
-import json
 import re
 import tarfile
 
-from .fetch import read_url
+from .fetch import read_json_url
 from .mirrors import git
 from .store import Problem, read_json, write_json
 
 PHARO = "https://github.com/pharo-project/pharo"
-COMMITS = "https://api.github.com/repos/pharo-project/pharo/commits"
+API = "https://api.github.com/repos/pharo-project/pharo"
 
 
 class PharoSources:
@@ -30,13 +29,24 @@ class PharoSources:
 
     def commit(self, name):
         """Answer the full commit for the short one in the name of a build, and fetch its files."""
+        return self.fetch(self.known(name, f"commits/{name}", lambda data: data["sha"]))
+
+    def merge(self, head, base):
+        """Merge a pull request as Jenkins did, and answer the tree. Only the files of three commits are needed."""
+        start = self.known(f"{base}...{head}", f"compare/{base}...{head}", lambda data: data["merge_base_commit"]["sha"])
+        return self.git("merge-tree", "--write-tree", f"--merge-base={self.fetch(start)}", self.fetch(base), self.fetch(head)).strip()
+
+    def known(self, name, address, choose):
+        """Ask GitHub for a commit, once."""
         known = self.store.folder("listings") / "commits.json"
         with self.store.lock("pharo-commits"):
             commits = read_json(known) if known.exists() else {}
             if name not in commits:
-                commits[name] = json.loads(read_url(self.store, f"{COMMITS}/{name}"))["sha"]
+                commits[name] = choose(read_json_url(self.store, f"{API}/{address}"))
                 write_json(known, commits)
-        full = commits[name]
+        return commits[name]
+
+    def fetch(self, full):
         with self.store.lock("network"):
             if not (self.path / "HEAD").exists():
                 self.git("init", "--quiet", "--bare")
@@ -51,7 +61,8 @@ class PharoSources:
         """
         if not without.commit or not with_change.commit:
             raise Problem("a used image needs the commits of both images, so give two builds or a pull request")
-        first, second = self.commit(without.commit), self.commit(with_change.commit)
+        first = self.commit(without.commit)
+        second = self.merge(*with_change.merged) if with_change.merged else self.commit(with_change.commit)
         target = self.store.folder("changes") / f"{first[:12]}-{second[:12]}-sources"
         with self.store.lock("pharo-change"):
             if not target.exists():

@@ -46,6 +46,23 @@ RUN = '''(Smalltalk globals includesKey: #BaselineOf{baseline}) ifFalse: [
 			ex return ] ].
 	Smalltalk exitFailure ]
 '''
+ORDER = '''(Smalltalk globals includesKey: #BaselineOf{baseline}) ifFalse: [
+{load}] ifTrue: [
+	| classes tests result |
+	"The test fails only after other tests, so all of them run, class by class."
+	classes := (#( {packages} ) flatCollect: [ :pattern |
+		(self class packageOrganizer packages select: [ :each | pattern match: each name asString ])
+			flatCollect: [ :each | each definedClasses ] ]) asSet asArray
+		select: [ :each | each isTestCase and: [ each isAbstract not ] ].
+	tests := (classes sort: [ :a :b | a name < b name ]) flatCollect: [ :each | each buildSuite tests ].
+	TestCase defaultTimeLimitSecs: {limit}.
+	result := (TestSuite new addTests: tests; yourself) run.
+	Stdio stdout << result printString; lf.
+	((result errors asArray , result failures asArray) anySatisfy: [ :each | each printString = '{name}' ])
+		ifFalse: [ Smalltalk exitSuccess ].
+	Stdio stdout << 'It failed: {name}'; lf.
+	Smalltalk exitFailure ]
+'''
 UNDECLARED = '''{load}((Smalltalk globals at: #Undeclared) includesKey: #{name})
 	ifFalse: [ Smalltalk exitSuccess ].
 Stdio stdout << 'The project reads {name}, which nothing defines'; lf.
@@ -68,6 +85,13 @@ def quoted(text):
     return text.replace("'", "''")
 
 
+def shown(group):
+    """A test that fails only after others shows little. A name that nothing defines any more shows each time."""
+    if group.scope == "order":
+        return next((f for f in group.findings if f["kind"] == "undeclared"), group.first)
+    return group.first
+
+
 def selection(finding, scope):
     """The tests that the script runs: one, or all of its class when it fails only after others."""
     name = finding["name"].removesuffix(" (suite)")
@@ -79,11 +103,14 @@ def selection(finding, scope):
 
 def write_script(project, record, group, labels, limit=30):
     """Answer the text of the script and the name of its file."""
-    finding = group.first
+    finding = shown(group)
     file = f"{project.name}-{slug(finding['name'])}.st"
     load = load_text(project, record)
     kind = finding["kind"]
-    if kind == "test":
+    if kind == "test" and group.scope == "order":
+        body = ORDER.format(load=load, baseline=project.baseline, limit=limit, name=quoted(finding["name"]),
+                            packages=" ".join(f"'{quoted(p)}'" for p in project.tests))
+    elif kind == "test":
         body = RUN.format(load=load, baseline=project.baseline, select=selection(finding, group.scope), limit=limit)
     elif kind == "undeclared":
         body = UNDECLARED.format(load=load, name=finding["name"])
