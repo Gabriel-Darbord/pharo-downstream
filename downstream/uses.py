@@ -19,7 +19,8 @@ CERTAIN, LIKELY, POSSIBLE, DEPRECATED = "certain", "likely", "possible", "deprec
 CREATION = ("new", "new:", "basicNew", "basicNew:")
 SAME = ("yourself", "copy", "deepCopy", "shallowCopy", "veryDeepCopy")
 ROOTS = ("Object", "ProtoObject")
-MANY = 400  # classes that can be a receiver: with more, their messages say nothing
+OTHERS = re.compile(r"Squeak|GemStone|VisualWorks|VASmalltalk|Cuis|Dolphin")
+OLDER = re.compile(r"(?:[Uu]pTo|[Uu]ntil|[Bb]efore)(?:Pharo)?(\d+)")
 A_COPY = 0.8
 SHARED = 3
 SENDING = re.compile(r"perform|collect:|select:|reject:|detect:|sort|do:|send:|selector:|Satisfy:|groupedBy:|inject:|sum:|max:|min:"
@@ -81,7 +82,13 @@ class Uses:
         return sorted(unique.values(), key=lambda u: (u["certainty"] != CERTAIN, u["change"], u["class"], u["selector"] or "", u["line"]))
 
     def is_looked_at(self, entry):
-        return self.only is None or entry["package"] in self.only
+        return (self.only is None or entry["package"] in self.only) and not self.is_for_another_image(entry)
+
+    def is_for_another_image(self, entry):
+        """Whether the name of a method says that it is for another Smalltalk or an older Pharo, as in `postLoadUpTo12`."""
+        name = entry.get("selector") or ""
+        last = OLDER.search(name)
+        return bool(OTHERS.search(name) or last and self.change.pharo and int(last[1]) < self.change.pharo)
 
     def add(self, certainty, kind, method, line, gone, subject, how, instead="", removed=None):
         """Write down one use. `gone` names what the change took away, and `how` says what the method does with it."""
@@ -228,7 +235,15 @@ class Uses:
         base = name.removesuffix(" class")
         if not self.after.classes.get(base, {}).get("isTrait"):
             return [name]
-        return [n + side for n, entry in self.after.classes.items() if base in entry.get("traits", ()) and not entry.get("isTrait")]
+        return [user + side for user in self.users_of_traits.get(base, ())]
+
+    @functools.cached_property
+    def users_of_traits(self):
+        found = {}
+        for name, entry in self.after.classes.items():
+            for trait in entry.get("traits", ()) if not entry.get("isTrait") else ():
+                found.setdefault(trait, []).append(name)
+        return found
 
     def add_send(self, certainty, method, line, selector, owner, how, kind="send"):
         """`owner` is the class where the old image found the method. What the project itself lost is no news of Pharo."""
@@ -412,7 +427,12 @@ class Uses:
                 self.override(owner, selector, method)
 
     def extension(self, owner, selector, method):
-        """An extension that Pharo now has too, or that takes the place of a method that the change wrote again."""
+        """An extension that Pharo now has too, or that takes the place of a method that the change wrote again.
+
+        A whole package of Pharo that the project loads in a version of its own is no extension.
+        """
+        if method["package"] in self.new.package_names:
+            return
         above = self.new.answered(owner, selector)
         new = above and self.new.methods.get((above, selector))
         if not new or plain(new["source"]) == plain(method["source"]) or calls_super(method, selector):
@@ -452,18 +472,18 @@ class Uses:
 
         Two classes share some messages by chance all the time, so the name must say so too, as in `MyTestCaseProxy`.
         """
-        begun = self.begun
+        begun = self.change.data["newlySent"]
         if not begun:
             return
         for name, entry in self.project.classes.items():
             mine = {s for o, s in self.project.by_class.get(name, ()) if o == name}
             if entry.get("isTrait") or len(mine) < SHARED or not self.is_looked_at(entry):
                 continue
-            for selector, (owners, sender) in begun.items():
+            for selector, senders in begun.items():
                 if self.after.answered(name, selector) is not None or self.after.answered(name, "doesNotUnderstand:") not in (None, *ROOTS):
                     continue
-                for owner in owners:
-                    if owner in name and self.shares(mine, owner):
+                for owner, sender in senders.items():
+                    if owner in name and owner != name and self.shares(mine, owner):
                         self.add(LIKELY, "stands for", {"class": name, "selector": None, "package": entry["package"]}, 1,
                                  f"the method `{owner}>>#{selector}`", selector, f"has the messages of `{owner}`, and not this one",
                                  removed=f"the change adds the method `{owner}>>#{selector}`, and `{sender}` begins to send it")
@@ -472,20 +492,6 @@ class Uses:
     def shares(self, mine, owner):
         """Whether a class has enough of the messages of another one. What every object understands does not count."""
         return sum(bool(self.new.answered(owner, s)) and not self.new.answered("Object", s) for s in mine) >= SHARED
-
-    @functools.cached_property
-    def begun(self):
-        """Answer {selector: (the classes that the change gave it, a method that begins to send it)}."""
-        found = {}
-        for owner, selector in self.change.added:
-            if self.old.implementors.get(selector):
-                continue
-            word = re.compile(rf"(?<![\w:#]){re.escape(selector.split(':')[0])}(?![\w])")
-            sender = next((f"{m['class']}>>#{m['selector']}" for m in self.change.changed.values()
-                           if word.search(plain(m["source"])) and not word.search(plain(m["before"])) and not to_self(m["source"], word)), None)
-            if sender:
-                found.setdefault(selector, ([], sender))[0].append(owner)
-        return found
 
 
 def uses_of(change, before, after, loaded):
@@ -499,12 +505,6 @@ def uses_of(change, before, after, loaded):
         for subject, count in rest.guesses.items():
             guesses[subject] = guesses.get(subject, 0) + count
     return found, guesses
-
-
-def to_self(source, word):
-    """Whether every send of a message in a source is to `self` or `super`."""
-    text = plain(source)
-    return all(re.search(r"\b(self|super) $", text[:found.start()]) for found in word.finditer(text))
 
 
 def is_rewritten(changed):

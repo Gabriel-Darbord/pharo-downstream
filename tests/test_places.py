@@ -181,7 +181,7 @@ class LoadingRunner:
     def prepare(self, image):
         folder = self.store.folder("images", image.key)
         write_lines(folder / "catalogue.jsonl", self.catalogues[image.key])
-        return SimpleNamespace(folder=folder, key=image.key)
+        return SimpleNamespace(series="15", folder=folder, key=image.key)
 
 
 def write_lines(path, entries):

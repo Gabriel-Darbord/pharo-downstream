@@ -23,11 +23,11 @@ def mine(name="Mine", superclass="Object", **more):
     return cls(name, superclass, package="Mine", **more)
 
 
-def look(before, after, *project, pharo=PHARO, loaded_with=False):
+def look(before, after, *project, pharo=PHARO, loaded_with=False, version=15):
     a, b = catalogue(*pharo, *before), catalogue(*pharo, *after)
     own = catalogue(mine(), *project)
     own.classes.pop("Object")
-    found, guesses = uses_of(Change(difference(a, b)), a, b, (None, own) if loaded_with else (own, None))
+    found, guesses = uses_of(Change(difference(a, b), version), a, b, (None, own) if loaded_with else (own, None))
     return found, guesses
 
 
@@ -98,6 +98,11 @@ class UsesTest(unittest.TestCase):
 
     def test_an_object_that_answers_everything(self):
         self.assertSilent(look([method("Object", "twice")], [], sending("twice", "self"), method("Mine", "doesNotUnderstand:", package="Mine")))
+
+    def test_a_method_named_after_another_image(self):
+        for name, found in (("upTo12", 0), ("inSqueak", 0), ("postLoadUpTo16", 1), ("upToTen", 1)):
+            code = {**sending("names", "instance", "Context"), "selector": name}
+            self.assertEqual(len(look(self.gone, [], code)[0]), found, name)
 
     def test_a_replacement_that_pharo_names(self):
         old = method("Context", "names", "names\n\tself deprecated: 'Use #allNames' transformWith: '`@r names' -> '`@r allNames'.\n\t^ 1")
@@ -200,6 +205,19 @@ class UsesTest(unittest.TestCase):
                          look(a, b, mine("TestCaseProxy"), *own))
         self.assertSilent(look(a, b, mine("TestCaseProxy"), *own, method("TestCaseProxy", "prepare", package="Mine")))
         self.assertSilent(look(a, b, mine("TestCaseProxy"), own[0]))
+
+    def test_a_message_that_reaches_no_other_class(self):
+        shared = [method("Loader", s) for s in ("setUp", "tearDown", "load")]
+        own = [method("LoaderProxy", s, package="Mine") for s in ("setUp", "tearDown", "load")]
+        a = [cls("Loader"), *shared, method("Command", "run:", "run: all\n\t^ all")]
+        for code in ("| one |\n\tone := Loader new.\n\tone prepare", "self prepare", "'to prepare' -> #prepare", "all prepare: 1"):
+            b = [cls("Loader"), *shared, method("Loader", "prepare"), method("Command", "run:", f"run: all\n\t{code}")]
+            self.assertSilent(look(a, b, mine("LoaderProxy"), *own))
+
+    def test_a_package_of_pharo_that_the_project_loads_itself(self):
+        """The package is one of Pharo in another version, so its methods are no extensions."""
+        old, new = ({**code, "package": "Kernel-Drop"} for code in (self.old_code, self.new_code))
+        self.assertSilent(look([old], [new], {**old, "source": "remove: a\n\tself other: a"}))
 
     # Where it is
 

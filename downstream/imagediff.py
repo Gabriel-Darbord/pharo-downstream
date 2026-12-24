@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from .store import read_json, write_json
 
 SIMILAR = 0.6
-FORMAT = 2  # of the file that holds a change: another number makes it again
+FORMAT = 3  # of the file that holds a change: another number makes it again
 
 
 class Catalogue:
@@ -252,10 +252,47 @@ def difference(a, b):
         "removedGlobals": {n: a.globals[n].get("alias") for n in sorted(a.globals.keys() - b.globals.keys() - b.classes.keys())},
         "removedPackages": sorted(a.package_names - b.package_names),
         "noLongerSent": sorted(a.sent.get("code", set()) - b.names_sent),
+        "newlySent": newly_sent(come, changed, a),
         "noLongerFromTraits": no_longer_from_traits(a, b),
         "deprecatedMethods": [{"class": m["class"], "selector": m["selector"], "instead": replacement(m, "")} for m in changed
                               if is_deprecated(m["source"]) and not is_deprecated(m["before"])],
     }
+
+
+def newly_sent(come, changed, a):
+    """Answer {selector: {a class that has a method for it now: a method that begins to send it}}.
+
+    Only names that no class had before. A message to `self` or `super` asks nothing of another object, and one to an
+    object that the method makes itself reaches no other class.
+    """
+    texts, found = {}, {}
+    for owner, selector in come:
+        first = selector.split(":")[0]
+        if a.implementors.get(selector) or not first.isidentifier():
+            continue
+        word = re.compile(rf"(?<![\w:]){first}{':' if ':' in selector else '(?![:0-9A-Za-z_])'}")
+        named = re.compile(rf"\b{owner.removesuffix(' class')}\b")
+        for method in changed:
+            if first not in method["source"]:
+                continue
+            key = (method["class"], method["selector"])
+            if key not in texts:
+                texts[key] = code_of(method["before"]), code_of(method["source"])
+            before, after = texts[key]
+            if word.search(after) and not word.search(before) and not to_self(after, word) and not named.search(after):
+                found.setdefault(selector, {})[owner] = f"{method['class']}>>#{method['selector']}"
+                break
+    return found
+
+
+def code_of(source):
+    """A plain source without its strings and symbols, so that each name in it is used and not only said."""
+    return re.sub(r"\$.|'[^']*'|#[\w:]+", " ", plain(source))
+
+
+def to_self(text, word):
+    """Whether every send of a message in a plain source is to `self` or `super`."""
+    return all(re.search(r"\b(self|super) $", text[:found.start()]) for found in word.finditer(text))
 
 
 def no_longer_from_traits(a, b):
@@ -301,8 +338,9 @@ def renamed_method(method, added):
 class Change:
     """The difference, ready to be asked."""
 
-    def __init__(self, data):
+    def __init__(self, data, pharo=None):
         self.data = data
+        self.pharo = pharo  # the version, such as 14
         self.removed = {(m["class"], m["selector"]): m for m in data["removedMethods"]}
         self.added = {(m["class"], m["selector"]): m for m in data["addedMethods"]}
         self.changed = {(m["class"], m["selector"]): m for m in data["changedMethods"]}
@@ -326,4 +364,4 @@ def change_between(store, prepared_a, prepared_b, read):
     if not kept.exists():
         a, b = (Catalogue(read(p.folder / "catalogue.jsonl")) for p in (prepared_a, prepared_b))
         write_json(kept, difference(a, b))
-    return Change(read_json(kept))
+    return Change(read_json(kept), int(prepared_b.series))
