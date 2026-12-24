@@ -1,0 +1,100 @@
+# What the projects still use
+
+Tests show what they run. A method that no test runs can still use something that a change takes away. So the tool also looks at the code: for each thing that the change removes, renames or writes again, the report says which projects use it, and where. Nothing runs for this. It needs only that a project loads.
+
+A report says, for example:
+
+> **Still used**
+>
+> **[OpenPonk](https://github.com/OpenPonk/OpenPonk)**
+>
+> **The change removes the method `Context>>#tempNames`.**
+>
+> - Likely: `OPTestFailureExporter>>#printContext:` sends `#tempNames` to `aContext`. The load leaves its package `OpenPonk-Tools` out
+
+The name of the method is a link to its line, at the commit that was loaded.
+
+## What counts
+
+What a change takes away:
+
+- methods, classes, traits, class variables, instance variables, pools, globals, and second names of a class;
+- a method of a trait that a class no longer has;
+- a method that moved to the other side of its class;
+- a pragma that no code of Pharo looks for any more.
+
+A method that moved to a superclass, or that a trait gives now, is still there. Nothing is said about it.
+
+How a project can use it:
+
+- a message to an object, to `self` or to `super`;
+- the name of a message as a symbol, when it is given to something that sends it, such as `perform:` or `collect:`;
+- the name of a class, a global or a variable;
+- a subclass, an extension, or a class that takes a trait or a pool;
+- a method that overrides one that nothing sends any more, so that it does not run any more.
+
+What a project changes in Pharo can also hide the change, or break with it:
+
+- an extension of the project has the name of a method that the change adds or writes again. The code of the project runs in its place;
+- a class of the project overrides a method with a copy of its old code, and the change writes the method again;
+- a class of the project stands for one of Pharo, such as `MTTestCaseReference` for `TestCase`, and Pharo begins to send it a message that it does not understand. The name of the class must say it too, and both must share at least three messages. The project must also use the class of Pharo that begins to send the message: MuTalk gives its objects to a `TestSuite`.
+
+When Pharo itself says what to use now, the report says it too. The tool takes this from the deprecation that the method had, from a method or a class with almost the same source, and from the other side of the class.
+
+What the change only **deprecates** still works. It has its own part of the report, and is not a breakage.
+
+## Certain, likely, or not said
+
+Pharo has no types. The tool knows a receiver only when the code shows it.
+
+| Level | When |
+| --- | --- |
+| **Certain** | the code says what the receiver is: `self`, `super`, a class, a literal, or a new object of a class. Or nothing has the name any more: no class of Pharo and none of the project |
+| **Likely** | the name of the variable says what it holds, such as `aContext`. Or only one of the classes that are left could understand all the messages that this variable gets, and that class lost one of them. Symbols, overrides, copies and classes that stand for another one are never more than likely |
+| Possible | some other class still understands the message, and the receiver can be one of those. The report does not show these. `report.json` has their number and the most frequent names |
+
+Most of the possible ones are wrong. A change that removes `value` from one class would otherwise point at every block of every project.
+
+## What is left out
+
+- **What already failed.** The tool compares the two images. A name that is unknown in both is no news.
+- **What asks first.** A message inside a test such as `respondsTo:`, or inside a test of the version of Pharo, is there for another version.
+- **Packages for another version.** The tool also reads the packages that are in the repository of the project and that its baseline does not load. It leaves out those that are named after another version of Pharo or another Smalltalk, or that the baseline loads only there.
+- **Methods for another version**, when their name says it, such as `postLoadUpTo12` or `namesInSqueak`.
+- **A package of Pharo that the project loads in a version of its own.** What this package uses counts. That it takes the place of a newer one does not.
+- **What the project defines itself.**
+- **A cause that a failure already shows.** The report tells it once, with the failure, and lists the places there under "Used in".
+
+## What it cannot see
+
+- A use that is only possible, as above.
+- A name that the code makes while it runs, such as `('temp', 'Names') asSymbol`.
+- A method that is still there and that does something else now. Only the tests can show that.
+- A method that has the same name and is now found in a superclass, with another meaning.
+- The code of the dependencies that the load leaves out.
+- A method that could not be read. The report names it under "Not read".
+
+A place in the report can also be code that nothing ever calls. The tool cannot know that.
+
+## Without tests
+
+`--no-tests` looks only at the code:
+
+```sh
+python3 -m downstream compare 14-188 14-189 --all --no-tests
+python3 -m downstream pr 20660 --all --no-tests
+```
+
+Each project is loaded once, in the image without the change, and no test runs. The whole list then takes minutes in place of hours. What a load wrote down is kept until one of its repositories moves, so the next change is faster still.
+
+`--load-in IMAGE` loads the projects in another image. One set of loads then serves many changes:
+
+```sh
+python3 -m downstream compare 15-257 15-260 --all --no-tests --load-in 15-170
+```
+
+Take an image that is older than all the changes. What the load of a project does with the change itself, such as an error, is not seen.
+
+## The exit code
+
+A use that is certain or likely counts as a breakage: the exit code is 1, as for a new failure. A deprecated or a possible use does not count.
