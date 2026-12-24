@@ -15,7 +15,8 @@ from .builds import Builds
 from .comparison import Comparison, default_folder
 from .mirrors import Mirrors
 from .projects import choose
-from .report import write_report
+from .quick import QuickLook
+from .report import gone, write_report
 from .runner import COMPLETED, TEST_LIMIT, Runner
 from .sandbox import make_sandbox
 from .store import Problem, Store, write_json
@@ -46,12 +47,14 @@ def parser():
     compare.add_argument("with_", metavar="with", help="the image with the change")
     add_run_options(compare)
     add_used(compare)
+    add_quick(compare)
     compare.set_defaults(action=compare_images)
 
     pull = commands.add_parser("pr", help="compare without and with a pull request of Pharo")
     pull.add_argument("number", type=int)
     add_run_options(pull)
     add_used(pull)
+    add_quick(pull)
     pull.set_defaults(action=compare_pull_request)
 
     search = commands.add_parser("bisect", help="find the first build that breaks a project",
@@ -87,6 +90,13 @@ def parser():
 def add_used(command):
     command.add_argument("--used", action="store_true",
                          help="also load the change in an image that holds the project already, and report what fails only there")
+
+
+def add_quick(command):
+    command.add_argument("--no-tests", action="store_true",
+                         help="run no test: load each project once, and look at what its code uses that the change takes away")
+    command.add_argument("--load-in", metavar="IMAGE",
+                         help="with --no-tests: load the projects in this image, so that one set of loads serves many changes")
 
 
 def add_choice(command):
@@ -135,13 +145,32 @@ def compare_pull_request(options):
 
 
 def run_comparison(options, without, with_change):
+    if options.no_tests:
+        return look_quickly(options, without, with_change)
+    if options.load_in:
+        raise Problem("--load-in needs --no-tests")
     comparison, projects = make_comparison(options, without, with_change)
-    results = comparison.run(projects)
+    return report_on(comparison, comparison.run(projects))
+
+
+def look_quickly(options, without, with_change):
+    if options.used or options.confirm:
+        raise Problem("--no-tests runs no test, so it does not go with --used or --confirm")
+    builds = Builds(Store(options.home), options.pharo, log)
+    load_in = builds.resolve(options.load_in) if options.load_in else None
+    runner = make_runner(options, max(without.series, with_change.series))
+    folder = (options.out or Path("downstream-reports") / f"{default_folder(without, with_change)}-uses").resolve()
+    look = QuickLook(runner, without, with_change, folder, load_in, jobs=options.jobs, log=log)
+    return report_on(look, look.run(choose(options.projects, options.all)))
+
+
+def report_on(comparison, results):
+    """Write the report, print the part that says what was found, and answer the exit code."""
     page = write_report(comparison.folder, comparison, results)
     print(page.read_text(encoding="utf-8").split("\n## All projects")[0].strip())
     near = os.path.relpath(page)
     print(f"\nreport: {page if near.startswith('..') else near}")
-    if any(r.get("new") or r.get("used", {}).get("new") for r in results):
+    if any(r.get("new") or r.get("used", {}).get("new") or gone(r) for r in results):
         return 1
     return 2 if all("skipped" in r for r in results) else 0
 

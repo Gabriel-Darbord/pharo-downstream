@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .compare import AT_LOAD, BAD, GOOD, class_of, compare, different_commits, facts
 from .explain import CONFIRMED, GUESS, LIKELY, UNKNOWN, Cause, Explainer
+from .finder import Finder, take_shown
 from .imagediff import Catalogue, change_between
 from .runner import COMPLETED, ONE_TEST_LIMIT, SCRIPT_LIMIT, SUITE
 from .script import needs_tests, write_script
@@ -174,7 +175,11 @@ class Comparison:
             "restarts": [sum(r["restarts"] for r in side) for side in records],
             **{kind: [strip(f) for f in verdict[kind]] for kind in ("new", "repaired", "unstable", "old")},
         }
-        result["groups"] = self.explain(project, work, records, loaded, verdict["new"]) if verdict["new"] else []
+        inventories = [image and read_json_lines(image.folder / "inventory.jsonl") for image in loaded]
+        result["groups"] = self.explain(project, work, records, loaded, verdict["new"], inventories) if verdict["new"] else []
+        result["uses"] = self.find_uses(project, (first_a, first_b), inventories)
+        if result["uses"]:
+            take_shown(result["uses"], result["groups"])
         if self.used and loaded[0]:
             try:
                 result["used"] = self.compare_used(project, work, records, loaded)
@@ -268,13 +273,23 @@ class Comparison:
             first[side].append(record)
         records[:] = first
 
+    def find_uses(self, project, records, inventories):
+        """Look at the code of the project for what the change took away. It runs nothing."""
+        if not any(inventories):
+            return None
+        change, catalogues = self.change()
+        return Finder(self.runner.mirrors, change, catalogues).find(
+            project, [(record, lines) if lines else None for record, lines in zip(records, inventories)])
+
     # The causes
 
-    def explain(self, project, work, records, loaded, findings):
+    def explain(self, project, work, records, loaded, findings, inventories=()):
         change, catalogues = self.change()
-        inventory = next((read_json_lines(l.folder / "inventory.jsonl") for l in reversed(loaded) if l), [])
+        inventory = Catalogue(next((lines for lines in reversed(inventories) if lines), []))
+        for pharo in catalogues:
+            inventory = inventory.without(inventory.packages.keys() & pharo.package_names)
         undeclared = next((r["load"]["undeclared"] for r in records[1] if r["load"]), [])
-        explainer = Explainer(change, *catalogues, Catalogue(inventory), undeclared)
+        explainer = Explainer(change, *catalogues, inventory, undeclared)
         groups = explainer.group(findings)
         done = []
         while len(done) < MANY_GROUPS:
@@ -463,7 +478,13 @@ def one_line(result):
     counts = result["counts"]["with"]
     parts = [f"{counts['tests']} tests" if counts["tests"] else counts["outcome"]]
     parts += [f"{len(result[k])} {k}" for k in ("new", "repaired", "unstable") if result[k]]
+    parts += said_uses(result)
     return ", ".join(parts if len(parts) > 1 else [*parts, "nothing new"])
+
+
+def said_uses(result):
+    count = sum(len(thing["places"]) for thing in (result.get("uses") or {"gone": []})["gone"])
+    return [f"{count} uses of what is gone or changed"] if count else []
 
 
 def default_folder(image_a, image_b):
