@@ -73,6 +73,14 @@ def parser():
 
     listing = commands.add_parser("projects", help="list the projects")
     listing.set_defaults(action=list_projects)
+
+    clean = commands.add_parser("clean", help="delete old prepared images from the cache",
+                                description="Delete prepared images and kept loads from the cache. The tool makes them again when it "
+                                            "needs them. Downloads and mirrors stay.")
+    clean.add_argument("--days", type=float, metavar="N", help="delete what was not used for this long (default: 30, without --size)")
+    clean.add_argument("--size", type=float, metavar="GB", help="delete the oldest until the rest is not larger than this")
+    clean.add_argument("--home", help="the folder of the cache (default: ~/.cache/pharo-downstream, or DOWNSTREAM_HOME)")
+    clean.set_defaults(action=clean_cache)
     return top
 
 
@@ -226,6 +234,16 @@ def list_projects(options):
     for project, _ in choose([], everything=True):
         versions = ", ".join(map(str, project.pharo)) or "all"
         print(f"{project.name:16} {'quick' if project.quick else '':6} {project.kind:22} Pharo {versions:12} {project.web}")
+    return 0
+
+
+def clean_cache(options):
+    if min(options.days or 0, options.size or 0) < 0:
+        raise Problem("--days and --size cannot be less than 0")
+    days = 30 if options.days is None and options.size is None else options.days
+    size = None if options.size is None else options.size * 1e9
+    (count, taken), (kept, left) = Store(options.home).clean(days, size)
+    print(f"deleted {count} folders, {taken / 1e9:.1f} GB. {kept} are left, {left / 1e9:.1f} GB")
     return 0
 
 
