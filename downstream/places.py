@@ -73,7 +73,7 @@ class Places:
 def position(text, owner, selector):
     """Answer where the method begins in a Tonel file."""
     side = r"(?: class| classSide)" if owner.endswith(" class") else ""
-    for found in re.finditer(rf"^{re.escape(owner.removesuffix(' class'))}{side} >> ([^\[]+?|\S+[^\[]*?) \[$", text, re.M):
+    for found in re.finditer(rf"^{re.escape(owner.removesuffix(' class'))}{side} >> ([^\[]+?|\S+[^\[]*?) \[[ \r]*$", text, re.M):
         header = re.sub(r'"[^"]*"', "", found[1])
         keywords = re.findall(r"[A-Za-z_]\w*:", header)
         if ("".join(keywords) if keywords else header.split()[0]) == selector:

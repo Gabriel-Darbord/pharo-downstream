@@ -18,6 +18,12 @@ PlantedArchiveProxy >> archiveFooter [
 	^ 'no archiveFooter'
 ]
 
+{ #category : 'adding' }
+PlantedArchiveProxy >> goIntoAVault [
+
+	^ PlantedVault new keep: self
+]
+
 { #category : 'printing' }
 PlantedArchiveProxy >> printed [
 

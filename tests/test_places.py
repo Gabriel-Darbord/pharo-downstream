@@ -104,6 +104,10 @@ class PlacesTest(WithMirror):
         self.assertIsNone(self.places.find("Other", "Reader", "read", 1))
         self.assertIsNone(position("Reader >> reader [", "Reader", "read"))
 
+    def test_a_header_with_a_blank_after_it(self):
+        self.assertEqual(position("Reader >> read [ \n\t^ 1 ]", "Reader", "read"), 0)
+        self.assertEqual(position("Reader >> read [\r\n\t^ 1 ]", "Reader", "read"), 0)
+
     def test_the_link(self):
         self.assertEqual(self.places.link("Mine", "Reader", "read", 3),
                          f"https://github.com/o/p/blob/{self.project.commit}/src/Mine/Reader.class.st#L12")

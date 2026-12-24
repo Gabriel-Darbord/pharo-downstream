@@ -260,7 +260,7 @@ def difference(a, b):
 
 
 def newly_sent(come, changed, a):
-    """Answer {selector: {a class that has a method for it now: a method that begins to send it}}.
+    """Answer {selector: {a class that has a method for it now: the methods that begin to send it}}.
 
     Only names that no class had before. A message to `self` or `super` asks nothing of another object, and one to an
     object that the method makes itself reaches no other class.
@@ -280,8 +280,7 @@ def newly_sent(come, changed, a):
                 texts[key] = code_of(method["before"]), code_of(method["source"])
             before, after = texts[key]
             if word.search(after) and not word.search(before) and not to_self(after, word) and not named.search(after):
-                found.setdefault(selector, {})[owner] = f"{method['class']}>>#{method['selector']}"
-                break
+                found.setdefault(selector, {}).setdefault(owner, []).append([method["class"], method["selector"]])
     return found
 
 

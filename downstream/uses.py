@@ -455,7 +455,7 @@ class Uses:
             return
         is_now = self.after.answered(above, selector)
         rewritten = self.change.changed.get((was, selector))
-        if self.is_no_longer_sent(selector):
+        if self.is_no_longer_sent(selector) and not (is_now and was in ROOTS):
             self.add(LIKELY, "hook", method, 1, f"the method `{was}>>#{selector}`", selector, "overrides it, and nothing sends it any more",
                      removed=f"the change removes the method `{was}>>#{selector}`" if is_now is None
                      else f"the change removes all that sends `#{selector}`")
@@ -470,7 +470,8 @@ class Uses:
     def standing_for(self):
         """A class that is used in the place of one of Pharo, and lacks a message that the change begins to send to it.
 
-        Two classes share some messages by chance all the time, so the name must say so too, as in `MyTestCaseProxy`.
+        Two classes share some messages by chance all the time. So the name must say so too, as in `MyTestCaseProxy`, and the
+        project must use the class that begins to send the message: otherwise nothing gives it such an object.
         """
         begun = self.change.data["newlySent"]
         if not begun:
@@ -482,12 +483,19 @@ class Uses:
             for selector, senders in begun.items():
                 if self.after.answered(name, selector) is not None or self.after.answered(name, "doesNotUnderstand:") not in (None, *ROOTS):
                     continue
-                for owner, sender in senders.items():
-                    if owner in name and owner != name and self.shares(mine, owner):
+                for owner, methods in senders.items():
+                    sender = next((f"{c}>>#{s}" for c, s in methods if c.removesuffix(" class") in self.named_by_project), None)
+                    if sender and owner != name and re.search(rf"{owner}(?![a-z])", name) and self.shares(mine, owner):
                         self.add(LIKELY, "stands for", {"class": name, "selector": None, "package": entry["package"]}, 1,
                                  f"the method `{owner}>>#{selector}`", selector, f"has the messages of `{owner}`, and not this one",
                                  removed=f"the change adds the method `{owner}>>#{selector}`, and `{sender}` begins to send it")
                         break
+
+    @functools.cached_property
+    def named_by_project(self):
+        """Answer the classes that the project names in its code or builds its own classes on."""
+        named = {use["name"] for method in self.project.methods.values() for use in method.get("uses", ()) if use["use"] == "name"}
+        return named | {entry["superclass"] for entry in self.project.classes.values()}
 
     def shares(self, mine, owner):
         """Whether a class has enough of the messages of another one. What every object understands does not count."""

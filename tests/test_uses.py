@@ -192,6 +192,10 @@ class UsesTest(unittest.TestCase):
         code = method("Mine", "opened", package="Mine")
         self.assertFound(LIKELY, "the change removes the method `Object>>#opened`", look([sent, hook], [], code))
         self.assertSilent(look([sent, hook], [sent], code))
+        self.assertSilent(look([sent, hook], [hook], code))
+        lower = [cls("Low"), method("Low", "opened")]
+        self.assertFound(LIKELY, "the change removes all that sends `#opened`",
+                         look([sent, *lower], lower, mine("Sub", "Low"), method("Sub", "opened", package="Mine")))
         self.assertSilent(look([sent, hook], [], code, using("Mine", "run", {"use": "send", "selector": "opened", "receiver": 0},
                                                              receivers=[["variable", "all", ["opened"]]])))
 
@@ -201,6 +205,8 @@ class UsesTest(unittest.TestCase):
         b = [cls("TestCase"), cls("TestSuite"), *shared, method("TestCase", "prepare"),
              method("TestSuite", "run:", "run: all\n\tall do: [ :each | each prepare; runCase ]")]
         own = [method("TestCaseProxy", s, package="Mine") for s in ("setUp", "tearDown", "runCase")]
+        self.assertSilent(look(a, b, mine("TestCaseProxy"), *own))
+        own.append(using("Mine", "suite", {"use": "name", "name": "TestSuite"}))
         self.assertFound(LIKELY, "the change adds the method `TestCase>>#prepare`, and `TestSuite>>#run:` begins to send it",
                          look(a, b, mine("TestCaseProxy"), *own))
         self.assertSilent(look(a, b, mine("TestCaseProxy"), *own, method("TestCaseProxy", "prepare", package="Mine")))
@@ -209,6 +215,7 @@ class UsesTest(unittest.TestCase):
     def test_a_message_that_reaches_no_other_class(self):
         shared = [method("Loader", s) for s in ("setUp", "tearDown", "load")]
         own = [method("LoaderProxy", s, package="Mine") for s in ("setUp", "tearDown", "load")]
+        own.append(using("Mine", "command", {"use": "name", "name": "Command"}))
         a = [cls("Loader"), *shared, method("Command", "run:", "run: all\n\t^ all")]
         for code in ("| one |\n\tone := Loader new.\n\tone prepare", "self prepare", "'to prepare' -> #prepare", "all prepare: 1"):
             b = [cls("Loader"), *shared, method("Loader", "prepare"), method("Command", "run:", f"run: all\n\t{code}")]

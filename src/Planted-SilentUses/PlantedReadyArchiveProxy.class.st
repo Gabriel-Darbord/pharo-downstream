@@ -18,6 +18,12 @@ PlantedReadyArchiveProxy >> archiveFooter [
 	^ 'no archiveFooter'
 ]
 
+{ #category : 'adding' }
+PlantedReadyArchiveProxy >> goIntoAVault [
+
+	^ PlantedVault new keep: self
+]
+
 { #category : 'initialization' }
 PlantedReadyArchiveProxy >> prepareArchive [
 
