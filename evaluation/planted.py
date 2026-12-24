@@ -18,19 +18,22 @@ from downstream.builds import Builds, Image
 from downstream.cli import add_image_options, log, make_runner
 from downstream.comparison import Comparison
 from downstream.projects import Project
+from downstream.quick import QuickLook
 from downstream.report import write_report
 from downstream.sandbox import PACKED
-from downstream.store import REPOSITORY, Problem, Store, read_json
+from downstream.store import REPOSITORY, Problem, Store, digest_of_files, read_json
 
 CASES = Path(__file__).with_name("planted.json")
 OWNER = "downstream-planted"
 LOAD = ("Metacello new baseline: 'Planted'; repository: 'tonel://{runner}'; load: #( 'Library' 'Change' ). "
+        # Without this, the image would say that it contains the planted projects, and would not load them from their repository.
+        "(Metacello registrations detect: [ :each | each projectName = 'Planted' ]) unregisterProject. "
         "{change}Smalltalk snapshot: true andQuit: true")
 
 
 def planted_image(runner, base, name, change):
     """Answer the stock image with the planted library, changed or not."""
-    key = f"planted-{name}-{base.key}-{runner.version}-{runner.sandbox.system}"
+    key = f"planted-{name}-{base.key}-{digest_of_files(REPOSITORY / 'src')}-{runner.sandbox.system}"
     folder = runner.store.folder("prepared") / key
     with runner.store.lock(key):
         if not folder.exists():
@@ -44,7 +47,7 @@ def planted_image(runner, base, name, change):
 
 def planted_repository(runner):
     """Commit the planted projects to a repository in the store, under an address that does not exist."""
-    name = f"planted-{runner.version}"
+    name = f"planted-{digest_of_files(REPOSITORY / 'src')}"
     path = runner.mirrors.path("github.com", OWNER, name)
     with runner.store.lock("planted-repository"):
         if not path.exists():
@@ -96,6 +99,21 @@ def verdict(case, result, confirm=False):
     return wrong
 
 
+def uses_verdict(case, result):
+    """Answer what is wrong with the uses that a result has, as a list of sentences.
+
+    All the planted projects are in one repository, so only the packages of the case itself count.
+    """
+    if "skipped" in result:
+        return [f"was not looked at: {result['skipped']}"]
+    found = [[place["certainty"], place["method"], thing["change"]] for kind in ("gone", "deprecated") for thing in result["uses"][kind]
+             for place in thing["places"] if place["package"].startswith(f"Planted-{case['project']}")]
+    if not all(place["link"] for thing in result["uses"]["gone"] for place in thing["places"]):
+        found.append(["a use has no link"])
+    return ([f"missed: {use}" for use in case.get("uses", []) if use not in found]
+            + [f"too much: {use}" for use in found if use not in case.get("uses", [])])
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the tool on the planted projects.")
     parser.add_argument("cases", nargs="*", help="names of planted projects (default: all)")
@@ -109,7 +127,8 @@ def main():
     parser.set_defaults(test_limit=5)
     options = parser.parse_args()
 
-    cases = [c for c in read_json(CASES)["cases"] if not options.cases or c["project"] in options.cases]
+    known = read_json(CASES)
+    cases, looks = ([c for c in known[kind] if not options.cases or c["project"] in options.cases] for kind in ("cases", "looks"))
     base = Builds(Store(options.home), options.pharo).resolve(options.image)
     runner = make_runner(options, base.series)
     images = [planted_image(runner, base, "without", ""), planted_image(runner, base, "with", "(Smalltalk at: #PlantedChange) new apply. ")]
@@ -118,17 +137,27 @@ def main():
     for turn in range(1, options.times + 1):
         folder = options.out.resolve() / f"{turn:02}"
         shutil.rmtree(folder, ignore_errors=True)
-        projects = [(Project(name=c["project"], repository=address, baseline="Planted", tests=[f"Planted-{c['project']}"],
-                             groups=[f"Planted-{c['project']}"], settle=1), None) for c in cases]
-        comparison = Comparison(runner, *images, folder, repeat=options.repeat, confirm=options.confirm,
-                                jobs=options.jobs, log=log)
-        results = comparison.run(comparison.open(projects, refresh=False))
-        write_report(folder, comparison, results)
-        for case, result in zip(cases, results):
-            wrong = verdict(case, result, options.confirm)
+
+        def projects(some):
+            return [(Project(name=c["project"], repository=address, baseline="Planted", tests=[f"Planted-{c['project']}"],
+                             groups=[f"Planted-{c['project']}"], settle=1), None) for c in some]
+
+        judged = []
+        if cases:
+            comparison = Comparison(runner, *images, folder, repeat=options.repeat, confirm=options.confirm,
+                                    jobs=options.jobs, log=log)
+            results = comparison.run(comparison.open(projects(cases), refresh=False))
+            write_report(folder, comparison, results)
+            judged += [(case, verdict(case, result, options.confirm) + uses_verdict(case, result)) for case, result in zip(cases, results)]
+        if looks:
+            look = QuickLook(runner, *images, folder / "looks", jobs=options.jobs, log=log)
+            results = look.run(projects(looks))
+            write_report(folder / "looks", look, results)
+            judged += [(case, uses_verdict(case, result)) for case, result in zip(looks, results)]
+        for case, wrong in judged:
             bad += bool(wrong)
             print(f"{turn:3} {'WRONG' if wrong else 'right'} {case['project']}: {case['case']}", *wrong, sep="\n      ", flush=True)
-    print(f"{options.times * len(cases) - bad} right, {bad} wrong, {time.strftime('%Y-%m-%d %H:%M')}")
+    print(f"{options.times * len(cases + looks) - bad} right, {bad} wrong, {time.strftime('%Y-%m-%d %H:%M')}")
     return 1 if bad else 0
 
 

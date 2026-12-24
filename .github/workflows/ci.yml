@@ -54,10 +54,10 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m unittest
 
-  # Two small projects of this repository, in containers: one that the planted
-  # change breaks, and one that failed before.
+  # Four small projects of this repository, in containers: one that the planted
+  # change breaks, one that failed before, and two whose code is only looked at.
   planted:
-    name: Two planted projects
+    name: Planted projects
     needs: changes
     if: needs.changes.outputs.tool == 'true'
     runs-on: ubuntu-latest
@@ -73,7 +73,7 @@ jobs:
             .store/downloads
             .store/listings
           key: pharo-14-830
-      - run: python3 -m evaluation.planted RemovedMethod OldFailure --image 14-830 --repeat 2 --confirm --jobs 2
+      - run: python3 -m evaluation.planted RemovedMethod OldFailure Uses SilentUses --image 14-830 --repeat 2 --confirm --jobs 2
       - if: always()
         run: cat downstream-reports/planted/*/report.md >> "$GITHUB_STEP_SUMMARY"
 

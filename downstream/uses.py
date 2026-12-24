@@ -141,7 +141,7 @@ class Uses:
             self.lost_variable(method, use["line"], name)
 
     def variable(self, method, use):
-        if (use["class"], use["name"]) in self.variables_gone:
+        if use["class"] in self.change.removed_classes or (use["class"], use["name"]) in self.variables_gone:
             self.lost_variable(method, use["line"], use["name"])
 
     @functools.cached_property
