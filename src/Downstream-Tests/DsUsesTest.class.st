@@ -1,0 +1,132 @@
+"
+I check what is written down about the methods of `DsUsesExample`.
+
+```smalltalk
+DsUsesTest suite run
+```
+"
+Class {
+	#name : 'DsUsesTest',
+	#superclass : 'TestCase',
+	#category : 'Downstream-Tests',
+	#package : 'Downstream-Tests'
+}
+
+{ #category : 'private' }
+DsUsesTest >> receiversOf: aSelector in: aMethodSelector [
+	"The descriptions of the receivers of one message."
+
+	| uses |
+	uses := self usesOf: aMethodSelector.
+	^ uses uses
+		  select: [ :each | (each at: 'use') = 'send' and: [ (each at: 'selector') = aSelector ] ]
+		  thenCollect: [ :each | uses described at: (each at: 'receiver') + 1 ]
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testBranchForAnotherVersionIsLeftOut [
+
+	#( #forOneVersion #forNoVersionAfter ) do: [ :each |
+			self assertCollection: (self valuesOf: 'selector' in: each) includesAny: #( 'newer' ).
+			self denyCollection: (self valuesOf: 'selector' in: each) includesAny: #( 'older' ) ]
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testKnownReceivers [
+
+	self assertCollection: (self receiversOf: 'size' in: #sendToKnown) hasSameElements: { #( 'self' ) }.
+	self assertCollection: (self receiversOf: 'name' in: #sendToKnown) hasSameElements: { #( 'class' 'OrderedCollection' ) }.
+	self assertCollection: (self receiversOf: 'asSymbol' in: #sendToKnown) hasSameElements: { #( 'instance' 'ByteString' ) }
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testMessageThatExpectsNotToBeUnderstoodIsLeftOut [
+
+	self denyCollection: (self valuesOf: 'selector' in: #expectNothing) includesAny: #( 'zork' )
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testNames [
+
+	self assertCollection: (self valuesOf: 'name' in: #nameThings) includesAll: #( 'Zork' 'OrderedCollection' 'Kept' ).
+	self assertCollection: (self valuesOf: 'class' in: #nameThings) hasSameElements: #( 'DsUsesExample' )
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testPerformIsAMessage [
+
+	self assertCollection: (self receiversOf: 'forget' in: #sendWithSymbols) hasSameElements: { #( 'self' ) }
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testPragma [
+
+	| pragmas |
+	pragmas := (self usesOf: #sendWithSymbols) uses select: [ :each | (each at: 'use') = 'pragma' ].
+	self assertCollection: (pragmas collect: [ :each | each at: 'selector' ]) hasSameElements: #( 'script:' )
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testSlotThatIsAssignedTwoThingsIsNotKnown [
+
+	self
+		assertCollection: (self receiversOf: 'printString' in: #sendToUnknown:)
+		hasSameElements: { #( 'variable' 'both' #( 'printString' ) ) }
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testSymbolSaysWhatItIsGivenTo [
+
+	| symbols |
+	symbols := (self usesOf: #sendWithSymbols) uses
+		           select: [ :each | (each at: 'use') = 'symbol' ]
+		           thenCollect: [ :each | (each at: 'symbol') -> (each at: 'to') ].
+	self assertCollection: symbols hasSameElements: {
+			('forget' -> 'pragma').
+			('forget' -> 'perform:').
+			('squared' -> 'collect:').
+			('sortBlock' -> '') }
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testUseSaysItsLine [
+
+	| use |
+	use := (self usesOf: #sendToKnown) uses detect: [ :each | (each at: 'use') = 'send' and: [ (each at: 'selector') = 'size' ] ].
+	self assert: (use at: 'line') equals: 6
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testVariableThatIsAssignedOneThing [
+
+	self assertCollection: (self receiversOf: 'add:' in: #sendToKnown) hasSameElements: {
+			#( 'answer' #( 'class' 'OrderedCollection' ) 'new' ).
+			#( 'answer' #( 'class' 'Bag' ) 'new' ) }
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testVariableThatIsNotKnownHasItsNameAndItsMessages [
+
+	self assertCollection: (self receiversOf: 'tempNames' in: #sendToUnknown:) hasSameElements: {
+			#( 'variable' 'aContext' #( 'sender' 'tempNames' ) ).
+			#( 'variable' 'aContext' #( 'tempNames' ) ) }
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testWhatIsAskedForFirstIsLeftOut [
+
+	self denyCollection: (self valuesOf: 'selector' in: #askFirst:) includesAny: #( 'zork' ).
+	self denyCollection: (self valuesOf: 'name' in: #askFirst:) includesAny: #( 'Zork' )
+]
+
+{ #category : 'private' }
+DsUsesTest >> usesOf: aSelector [
+
+	^ DsUses of: DsUsesExample >> aSelector slots: DsSlots new
+]
+
+{ #category : 'private' }
+DsUsesTest >> valuesOf: aKey in: aMethodSelector [
+
+	^ (self usesOf: aMethodSelector) uses select: [ :each | each includesKey: aKey ] thenCollect: [ :each | each at: aKey ]
+]

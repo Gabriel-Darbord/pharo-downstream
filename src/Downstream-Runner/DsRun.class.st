@@ -57,6 +57,27 @@ DsRun class >> runFile: aString [
 ]
 
 { #category : 'private' }
+DsRun >> addressOf: aRepository [
+
+	^ [ aRepository origin url asString ]
+		  on: Error
+		  do: [ '' ]
+]
+
+{ #category : 'private' }
+DsRun >> addressesOf: aCollection [
+	"The address of the repository that each package came from, when it is one that the load brought."
+
+	| addresses |
+	addresses := Dictionary new.
+	self newRepositories do: [ :repository |
+			aCollection do: [ :each |
+					(repository workingCopy includesPackageNamed: each name asString) ifTrue: [
+						addresses at: each name asString put: (self addressOf: repository) ] ] ].
+	^ addresses
+]
+
+{ #category : 'private' }
 DsRun >> allMethods [
 
 	^ self packages flatCollect: [ :each | each methods ]
@@ -104,13 +125,11 @@ DsRun >> chosenOf: tests names: names [
 DsRun >> commits [
 	"The commit of each repository that the load brought."
 
-	^ (IceRepository registry reject: [ :each | stockRepositories includes: each ])
+	^ self newRepositories
 		  collect: [ :each |
 				  OrderedDictionary new
 					  at: 'name' put: each name asString;
-					  at: 'url' put: ([ each origin url asString ]
-							   on: Error
-							   do: [ '' ]);
+					  at: 'url' put: (self addressOf: each);
 					  at: 'commit' put: ([ each headCommit id asString ]
 							   on: Error
 							   do: [ '' ]);
@@ -214,6 +233,12 @@ DsRun >> newProjects [
 ]
 
 { #category : 'private' }
+DsRun >> newRepositories [
+
+	^ IceRepository registry reject: [ :each | stockRepositories includes: each ]
+]
+
+{ #category : 'private' }
 DsRun >> newUndeclaredUsedBy: methods [
 	"A name that nothing defines any more, with the methods that use it."
 
@@ -233,6 +258,20 @@ DsRun >> packages [
 ]
 
 { #category : 'private' }
+DsRun >> projectRepository [
+	"The repository that the request asks for, among those that the load brought."
+
+	| asked |
+	asked := ((self requestAt: 'load') at: 'repository') asLowercase.
+	^ self newRepositories
+		  detect: [ :each |
+				  | names |
+				  names := ((self addressOf: each) asLowercase withoutSuffix: '.git') substrings: '/:'.
+				  names size > 1 and: [ asked includesSubstring: ('/' join: (names last: 2)) ] ]
+		  ifNone: [ nil ]
+]
+
+{ #category : 'private' }
 DsRun >> rememberStock [
 	"What the image has before the project comes is not the project's."
 
@@ -240,6 +279,15 @@ DsRun >> rememberStock [
 	stockProjects := self class registeredProjects collect: [ :each | each projectName ] as: Set.
 	stockRepositories := IceRepository registry asIdentitySet.
 	stockUndeclared := self undeclared collect: [ :each | each key ] as: Set
+]
+
+{ #category : 'private' }
+DsRun >> replacedPackages [
+	"The packages of Pharo that the project has in a repository of its own. The load can have put another version in their place."
+
+	^ self packages select: [ :each |
+			  (stockPackages includes: each) and: [
+				  self newRepositories anySatisfy: [ :repository | repository workingCopy includesPackageNamed: each name asString ] ] ]
 ]
 
 { #category : 'accessing' }
@@ -434,8 +482,22 @@ DsRun >> warned: anException [
 DsRun >> writeInventory [
 
 	(self requestAt: 'inventory') ifNotNil: [ :path |
+			| packages |
+			packages := self newPackages , self replacedPackages.
 			path asFileReference writeStreamDo: [ :s |
 					(DsCatalogue on: s)
-						packages: self newPackages;
-						write ] ]
+						packages: packages;
+						withUses;
+						writePackagesFrom: (self addressesOf: packages);
+						write.
+					self writeUnloadedOn: s ] ]
+]
+
+{ #category : 'running' }
+DsRun >> writeUnloadedOn: aStream [
+
+	self projectRepository ifNotNil: [ :repository |
+			(DsSourceCatalogue on: aStream)
+				writeUnloadedPackagesOf: repository
+				baseline: (self class environment classNamed: 'BaselineOf' , ((self requestAt: 'load') at: 'baseline')) ]
 ]
