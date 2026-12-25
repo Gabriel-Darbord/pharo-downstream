@@ -69,7 +69,7 @@ Run them again with `python3 -m evaluation.breakages --confirm`, and with `--fix
 | a test resource that uses a removed method | new errors for both tests of the class, likely cause: the removed method |
 | a test resource that is never available, before a class that the change breaks | one failure on both sides, and the new error of the second class |
 
-Two more planted projects have no tests. One uses each kind of thing that the change takes away once: a method, a class, a variable, a symbol, and so on. The other one has a twin of each use, which still works: the same name in another class, a method that moved to the superclass, a message inside a `respondsTo:` test, a method for another version of Pharo. The report must name all uses of the first project, and none of the second.
+Two more planted projects have no tests. One uses each kind of thing that the change takes away once: a method, a class, a variable, a symbol, and so on. The other one has a twin of each use, which still works: the same name in another class, a method that moved to the superclass, a message inside a `respondsTo:` test, a branch for another version of Pharo. The report must name all uses of the first project, and none of the second.
 
 Ten runs in a row gave the right answer for the fourteen projects with tests. With `--confirm`, the tool also confirms each cause, and each script fails with the change and passes without it.
 
@@ -125,6 +125,8 @@ So the projects corrected 14 of them. Most of the others are old names of classe
 The nine are in a package of XMLParser that the load leaves out. The wrong one says that `SoilBehaviorDescription` stands for `Behavior`. The undecided ones are two copies of a method that Pharo wrote again, which may work as before, and a class of Toplo that stands for `CompletionEngine`, but may never meet the code that sends the new message.
 
 So a certain report can be believed, and a likely one is something to look at.
+
+**After a second review.** A reviewer read the rules, and found eleven faults that these changes did not show. For example, a comparison with `aRequest version` was taken for a test of the version of Pharo, and a use after it was missed. All of them are corrected, and tests show nearly all of them. The same runs were then made again. The 43 changes have the same 206 reports, and the whole year has the same 13 more. All of them have a link to their line now. In four large repositories that use FileTree, all 21,034 methods get the right link. Before, almost half of them had none.
 
 ## False alarms
 
