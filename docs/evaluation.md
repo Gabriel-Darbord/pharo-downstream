@@ -133,7 +133,9 @@ The same build on both sides has no change in it, so everything that a report sa
 - Build 757 of Pharo 13 on both sides, with the whole list, three times: nothing new, in 34 projects.
 - OpenPonk, which does not support Pharo 13, with build 830 of Pharo 14 on both sides, three times: nothing new.
 
-In these runs, a few facts changed from run to run and were put aside: one test of Toplo, one of OSSubprocess, and one background error of OpenPonk.
+These runs were made before the tool looked at the code. With the search in the code, one more run of each gave nothing new and no use. Build 337 of Pharo 15 on both sides, with the whole list, was also silent, in 26 projects.
+
+In the first runs, a few facts changed from run to run and were put aside: one test of Toplo, one of OSSubprocess, and one background error of OpenPonk.
 
 The commits of the fixes are the same check with a real change. For each breakage with a known fix, the fixed project has no new failure, and its own code has no use of what is gone. The report of OpenPonk still has one use, `TestExecutionEnvironment>>#setUpMockNameFor:inContextOf:`. It is right: this method belongs to Mocketry, which OpenPonk loads and which still sends `#tempNames`. Two tests of MuTalk look for an endless recursion, run into the time limit on some runs, and are put aside.
 
@@ -142,5 +144,5 @@ The commits of the fixes are the same check with a real change. For each breakag
 On a laptop where the containers run Linux x86-64 on another processor, with three images at the same time:
 
 - **With tests**, the search in the code adds about a tenth: five small projects took 79 seconds without it and 86 with it, on average of two runs.
-- **Without tests, the first time**: 11 minutes for the 25 projects. All repositories were fetched and all projects loaded.
-- **Without tests, for another change**: one minute, of which half goes into the preparation of a new image. When both images are there, about 15 seconds.
+- **Without tests, the first time**: 10 minutes for the 26 projects of the list that support Pharo 15, all loaded again. Toplo alone took four minutes. With an empty folder of repositories, 25 projects took 11 minutes.
+- **Without tests, for another change**: about one minute, when the loads are kept and `--load-in` names their image. Half of it goes into the preparation of a new image. When both images are there, about 15 seconds.

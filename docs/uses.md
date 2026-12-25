@@ -85,7 +85,7 @@ python3 -m downstream compare 14-188 14-189 --all --no-tests
 python3 -m downstream pr 20660 --all --no-tests
 ```
 
-Each project is loaded once, in the image without the change, and no test runs. The whole list then takes minutes in place of hours. What a load wrote down is kept until one of its repositories moves, so the next change is faster still.
+Each project is loaded once, in the image without the change, and no test runs. The whole list then takes minutes in place of hours. What a load wrote down is kept until one of its repositories moves, so the same image is faster the next time.
 
 `--load-in IMAGE` loads the projects in another image. One set of loads then serves many changes:
 
