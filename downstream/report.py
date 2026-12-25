@@ -5,11 +5,12 @@ from .store import write_json
 SHOWN_TESTS = 5
 SHOWN_PLACES = 6
 SHOWN_UNSTABLE = 10
+SHOWN_PACKAGES = 10
 
 
 def write_report(folder, comparison, results):
     """Write `report.md` and `report.json`. Answer the path of the page."""
-    data = {**comparison.settings, "vm": next((r["vm"] for r in results if r.get("vm")), None), "projects": results}
+    data = {**comparison.settings, "vm": next((r["vm"] for r in results if r.get("vm")), None), "removedPackages": comparison.removed_packages(), "projects": results}
     write_json(folder / "report.json", data)
     page = folder / "report.md"
     page.write_text(markdown(data), encoding="utf-8")
@@ -309,10 +310,14 @@ def sides(data):
 
 
 def changes(data):
-    commits = [data[s]["commit"] for s in ("without", "with")]
+    commits, lines = [data[s]["commit"] for s in ("without", "with")], []
     if all(commits) and commits[0] != commits[1]:
-        return [f"- The change: https://github.com/pharo-project/pharo/compare/{commits[0]}...{commits[1]}"]
-    return []
+        lines.append(f"- The change: https://github.com/pharo-project/pharo/compare/{commits[0]}...{commits[1]}")
+    names = data.get("removedPackages")
+    if names:
+        more = f" and {len(names) - SHOWN_PACKAGES} more in `report.json`" if len(names) > SHOWN_PACKAGES else ""
+        lines.append(f"- The change removes {plural(len(names), 'package')}: {', '.join(f'`{cell(n)}`' for n in names[:SHOWN_PACKAGES])}{more}")
+    return lines
 
 
 def plural(count, noun):

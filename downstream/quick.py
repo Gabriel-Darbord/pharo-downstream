@@ -7,7 +7,7 @@ from .finder import Finder
 from .imagediff import Catalogue, change_between
 from .inventory import Inventories
 from .runner import COMPLETED
-from .store import Problem, read_json_lines, write_json
+from .store import Problem, claim, claimed, read_json_lines, write_json
 
 
 class QuickLook:
@@ -27,15 +27,19 @@ class QuickLook:
 
     def run(self, chosen):
         """Look at every project, and answer the results in the same order."""
+        claimed(self.folder, self.settings)
         mirrors = self.runner.mirrors
         mirrors.renew(mirrors.old([project for project, _ in chosen]))
         for project, commit in chosen:
             project.lock(mirrors, commit)
+        claim(self.folder, self.settings, {project.name: project.commit for project, _ in chosen}, time.strftime("%Y-%m-%d %H:%M"))
         with mirrors.steady():
             prepared = [self.runner.prepare(image) for image in self.images]
+            older = self.load_in.key != self.images[0].key and self.runner.prepare(self.load_in)
             change = change_between(self.runner.store, *prepared, read_json_lines)
             catalogues = [Catalogue(read_json_lines(p.folder / "catalogue.jsonl")) for p in prepared]
-            self.finder = Finder(mirrors, change, catalogues)
+            loaded_in = Catalogue(read_json_lines(older.folder / "catalogue.jsonl")) if older else catalogues[0]
+            self.finder = Finder(mirrors, change, catalogues, (loaded_in, catalogues[1]))
             pool = ThreadPoolExecutor(max(1, self.jobs))
             try:
                 return list(pool.map(self.look, [project for project, _ in chosen]))
@@ -44,6 +48,10 @@ class QuickLook:
                 raise
             finally:
                 pool.shutdown(cancel_futures=True)
+
+    def removed_packages(self):
+        """Answer the packages that Pharo no longer has."""
+        return self.finder.change.data["removedPackages"]
 
     def look(self, project):
         began = time.time()

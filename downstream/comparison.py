@@ -14,7 +14,7 @@ from .finder import Finder, take_shown
 from .imagediff import Catalogue, change_between
 from .runner import COMPLETED, ONE_TEST_LIMIT, SCRIPT_LIMIT, SUITE
 from .script import needs_tests, write_script
-from .store import Problem, read_json, read_json_lines, write_json
+from .store import Problem, claim, claimed, read_json, read_json_lines, write_json
 from .used import PharoSources, packages_of
 
 MANY_GROUPS = 5
@@ -58,10 +58,7 @@ class Comparison:
 
     def open(self, chosen, refresh=True):
         """Lock the commits of the projects, or take those of the comparison that goes on."""
-        file = self.folder / "comparison.json"
-        old = read_json(file) if file.exists() else None
-        if old and old["settings"] != self.settings:
-            raise Problem(f"{self.folder} holds another comparison. Give another folder with --out, or delete it")
+        old = claimed(self.folder, self.settings)
         commits = dict(old["commits"]) if old else {}
         projects = []
         self.refresh = refresh
@@ -75,8 +72,7 @@ class Comparison:
             project.lock(self.runner.mirrors, known or commit)
             commits[project.name] = project.commit
             projects.append(project)
-        write_json(file, {"settings": self.settings, "commits": commits,
-                          "started": old["started"] if old else time.strftime("%Y-%m-%d %H:%M")})
+        claim(self.folder, self.settings, commits, old["started"] if old else time.strftime("%Y-%m-%d %H:%M"))
         return projects
 
     def run(self, projects):
@@ -351,6 +347,10 @@ class Comparison:
                 self._change = (change_between(self.store, *prepared, read_json_lines),
                                 [Catalogue(read_json_lines(p.folder / "catalogue.jsonl")) for p in prepared])
             return self._change
+
+    def removed_packages(self):
+        """Answer the packages that Pharo no longer has."""
+        return self.change()[0].data["removedPackages"]
 
     def narrow(self, project, group, records, loaded):
         """Find how little shows the failure: the test alone, the tests of its class, or only all of them in order.

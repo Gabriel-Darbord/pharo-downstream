@@ -12,6 +12,7 @@ from pathlib import Path
 
 MADE = ("prepared", "inventories")  # what the tool can make again without the network
 REPOSITORY = Path(__file__).resolve().parent.parent
+CLAIM = "comparison.json"
 
 
 class Problem(Exception):
@@ -122,6 +123,20 @@ class Store:
             finally:
                 os.close(handle)
         return found
+
+
+def claim(folder, settings, commits, started):
+    """Write down what a folder of reports is for, with the commits of its projects."""
+    write_json(folder / CLAIM, {"settings": settings, "commits": commits, "started": started})
+
+
+def claimed(folder, settings):
+    """Answer what was written down about a folder, or None. A folder that is for something else stays as it is."""
+    file = folder / CLAIM
+    found = read_json(file) if file.exists() else None
+    if found and found["settings"] != settings:
+        raise Problem(f"{folder} holds another comparison. Give another folder with --out, or delete it")
+    return found
 
 
 def digest_of_files(folder, only=("",)):

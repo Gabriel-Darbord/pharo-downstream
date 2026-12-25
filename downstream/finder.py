@@ -10,16 +10,20 @@ SHOWN_NAMES = 20
 
 
 class Finder:
-    """Look at one change for many projects."""
+    """Look at one change for many projects.
 
-    def __init__(self, mirrors, change, catalogues):
+    `loaded_in` has the catalogues of the images that the projects were loaded in, when these are not the compared ones.
+    """
+
+    def __init__(self, mirrors, change, catalogues, loaded_in=None):
         self.mirrors = mirrors
         self.change = change
         self.catalogues = catalogues
+        self.loaded_in = loaded_in or catalogues
 
     def find(self, project, loads):
         """Answer the uses of a project. `loads` has the record and the inventory of the load on each side, or None."""
-        read = [load and Catalogue(load[1]).own(pharo) for load, pharo in zip(loads, self.catalogues)]
+        read = [load and Catalogue(load[1]).own(pharo) for load, pharo in zip(loads, self.loaded_in)]
         if not any(read):
             return None
         found, guesses = uses_of(self.change, *self.catalogues, read)

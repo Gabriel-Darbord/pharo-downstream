@@ -2,11 +2,15 @@
 
 import functools
 import re
+from urllib.parse import quote
 
 from .mirrors import HOSTS, git
 
 ADDRESS = re.compile(r"([\w.-]+)[/:]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 KINDS = ("class", "extension", "trait")
+FILE_TREE = ".package/"
+OPERATORS = {"+": "plus", "-": "minus", "=": "equals", "<": "less", ">": "more", "%": "percent", "&": "and", "|": "pipe", "*": "star",
+             "/": "slash", "\\": "backslash", "~": "tilde", "?": "wat", ",": "comma", "@": "at"}
 
 
 class Places:
@@ -25,11 +29,15 @@ class Places:
 
     @functools.cached_property
     def files(self):
-        """Answer {the last two parts of the path of each Tonel or FileTree file: the path}."""
+        """Answer {the end of the path of each file: the path}.
+
+        In Tonel the end is the package and the class. FileTree has a file for each method, so there the end is all that
+        follows the folder of the repository: many classes have a method with the same name.
+        """
         if not self.names or not self.commit or not self.path.exists():
             return {}
         names = git("-C", self.path, "ls-tree", "-r", "-z", "--name-only", self.commit, check=False).split("\0")
-        return {tuple(name.split("/")[-2:]): name for name in names if name.endswith((".st", ".json"))}
+        return {ending(name): name for name in names if name.endswith((".st", ".json"))}
 
     @functools.lru_cache(maxsize=200)
     def text(self, path):
@@ -53,10 +61,9 @@ class Places:
 
     def in_file_tree(self, package, base, class_side, selector, line):
         """FileTree has one file for each method. Its first line is the protocol."""
-        for kind in KINDS[:2]:
-            wanted = f"{package}.package/{base}.{kind}/" + (f"{'class' if class_side else 'instance'}/{selector.replace(':', '.')}.st"
-                                                            if selector else "properties.json")
-            path = next((p for p in self.files.values() if p.endswith(wanted)), None)
+        rest = ("class" if class_side else "instance", file_of(selector)) if selector else ("properties.json",)
+        for kind in KINDS:
+            path = self.files.get((f"{package}.package", f"{base}.{kind}", *rest))
             if path:
                 return path, line + 1 if selector else 1
         return None
@@ -67,7 +74,19 @@ class Places:
             return None
         path, number = found
         middle = "/-/blob/" if self.names[0] == "gitlab.com" else "/src/" if self.names[0] == "bitbucket.org" else "/blob/"
-        return f"{self.web}{middle}{self.commit}/{path.replace(' ', '%20')}#L{number}"
+        return f"{self.web}{middle}{self.commit}/{quote(path)}#L{number}"
+
+
+def ending(path):
+    start = path.rfind("/", 0, path.find(FILE_TREE)) + 1 if FILE_TREE in path else None
+    return tuple(path.split("/")[-2:] if start is None else path[start:].split("/"))
+
+
+def file_of(selector):
+    """Answer the name of the file of a method in FileTree: `at.put..st` for `at:put:`, and `^less.equals.st` for `<=`."""
+    if all(character in OPERATORS for character in selector):
+        return "^" + ".".join(OPERATORS[character] for character in selector) + ".st"
+    return selector.replace(":", ".") + ".st"
 
 
 def position(text, owner, selector):

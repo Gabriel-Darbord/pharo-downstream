@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from downstream.comparison import Comparison
 from downstream.finder import Finder, take_shown
 from downstream.imagediff import Change, difference
 from downstream.inventory import Inventories
@@ -14,7 +15,8 @@ from downstream.mirrors import Mirrors
 from downstream.places import Places, position
 from downstream.projects import Project
 from downstream.quick import QuickLook
-from downstream.report import markdown
+from downstream.report import write_report
+from downstream.store import Problem
 from tests import test_parts
 from tests.builders import catalogue, cls, method
 
@@ -51,7 +53,11 @@ Reader class >> read [
     "src/Mine/Context.extension.st": "Extension { #name : #Context }\n\n{ #category : #'*Mine' }\nContext >> twice [\n\t^ 2\n]\n",
     "old/Mine-Old.package/Reader.class/instance/at.put..st": "reading\nat: a put: b\n\t^ b names",
     "old/Mine-Old.package/Reader.class/class/make.st": "making\nmake\n\t^ self names",
+    "old/Mine-Old.package/Reader.class/instance/^less.equals.st": "comparing\n<= other\n\t^ other names",
     "old/Mine-Old.package/Reader.class/properties.json": "{}",
+    "old/Mine-Old.package/Writer.class/instance/at.put..st": "writing\nat: a put: b\n\t^ a names",
+    "old/Mine-Old.package/Writer.class/properties.json": "{}",
+    "old/Mine-New.package/Writer.class/instance/at.put..st": "writing\nat: a put: b\n\t^ self names",
 }
 
 
@@ -98,6 +104,14 @@ class PlacesTest(WithMirror):
         folder = "old/Mine-Old.package/Reader.class/"
         self.assertAt((folder + "instance/at.put..st", "\t^ b names"), "Mine-Old", "Reader", "at:put:", 2)
         self.assertAt((folder + "class/make.st", "\t^ self names"), "Mine-Old", "Reader class", "make", 2)
+        self.assertAt((folder + "instance/^less.equals.st", "\t^ other names"), "Mine-Old", "Reader", "<=", 2)
+
+    def test_a_file_tree_where_many_classes_have_the_same_selector(self):
+        for package, owner, line in (("Mine-Old", "Reader", "\t^ b names"), ("Mine-Old", "Writer", "\t^ a names"),
+                                     ("Mine-New", "Writer", "\t^ self names")):
+            self.assertAt((f"old/{package}.package/{owner}.class/instance/at.put..st", line), package, owner, "at:put:", 2)
+        for owner in ("Reader", "Writer"):
+            self.assertAt((f"old/Mine-Old.package/{owner}.class/properties.json", "{}"), "Mine-Old", owner, None, 1)
 
     def test_what_is_not_there(self):
         self.assertIsNone(self.places.find("Mine", "Reader", "write", 1))
@@ -144,6 +158,18 @@ class FinderTest(WithMirror):
                          ("the change removes the method `Context>>#names`", "Reader>>#read", "https://github.com/o/p", True))
         self.assertTrue(place["link"].endswith("Reader.class.st#L12"))
         self.assertEqual((found["deprecated"], found["possible"], found["unread"]), ([], {"count": 0, "names": {}}, []))
+
+    def test_a_package_that_the_image_of_the_load_has_too(self):
+        """The project was loaded in an older image, and brings nothing of Pharo. The change made the package better since."""
+        def package(*sent):
+            return [cls("Client", package="Http"), method("Client", "get", f"get\n\t^ {' '.join(sent)}", package="Http", receivers=[["unknown"]],
+                                                          uses=[{"use": "send", "selector": s, "receiver": 0, "line": 2} for s in sent])]
+        a, b = catalogue(*PHARO, *package("newer")), catalogue(PHARO[0], *package("newer"))
+        load = (loaded(commit=self.project.commit), [{"kind": "package", "name": "Http", "repository": ""}, *package("names")])
+        change = Change(difference(a, b))
+        self.assertEqual(len(Finder(self.mirrors, change, (a, b)).find(self.project, [load, None])["gone"]), 1)
+        in_older = Finder(self.mirrors, change, (a, b), (catalogue(*PHARO, *package("names")), b))
+        self.assertEqual(in_older.find(self.project, [load, None])["gone"], [])
 
     def test_what_could_not_be_read_is_told(self):
         found = self.find(method("Reader", "write", package="Mine", usesError="boom"))
@@ -218,14 +244,14 @@ class InventoriesTest(WithMirror):
 
 class QuickLookTest(WithMirror):
 
-    def look(self, outcome="completed", after=PHARO[:1]):
-        runner = LoadingRunner(self.store, self.mirrors, {"a": PHARO, "b": after}, outcome)
+    def look(self, outcome="completed", after=PHARO[:1], folder=None, load_in=None):
+        runner = LoadingRunner(self.store, self.mirrors, {"a": PHARO, "b": after, "older": PHARO}, outcome)
         runner.mirrors.renew = lambda _: None
         self.said = []
-        with tempfile.TemporaryDirectory() as folder:
-            look = QuickLook(runner, image("a"), image("b"), Path(folder), log=self.said.append)
-            [result] = look.run([(self.project, None)])
-        return result, markdown({**look.settings, "projects": [result]})
+        with tempfile.TemporaryDirectory() as other:
+            look = QuickLook(runner, image("a"), image("b"), Path(folder or other), load_in, log=self.said.append)
+            results = look.run([(self.project, None)])
+            return results[0], write_report(look.folder, look, results).read_text(encoding="utf-8")
 
     def test_a_use(self):
         result, page = self.look()
@@ -234,6 +260,28 @@ class QuickLookTest(WithMirror):
         self.assertIn("### [P](https://github.com/o/p)", page)
         self.assertIn("- Certain: [`Reader>>#read`](https://github.com/o/p/blob/", page)
         self.assertIn("sends `#names` to a `Context`", page)
+        self.assertNotIn("package", page)
+
+    def test_a_package_that_is_gone(self):
+        _, page = self.look(after=[{**entry, "package": "Kernel-New"} for entry in PHARO])
+        self.assertIn("- The change removes 1 package: `Kernel`\n", page)
+
+    def test_the_folder_of_another_comparison(self):
+        """Each kind of look writes files of its own. The same look can use its folder again."""
+        def full(folder):
+            runner = SimpleNamespace(store=None, sandbox=SimpleNamespace(kind="container"), mirrors=None)
+            Comparison(runner, image("a"), image("b"), Path(folder)).open([], refresh=False)
+        with tempfile.TemporaryDirectory() as folder:
+            self.look(folder=folder)
+            self.look(folder=folder)
+            for other in (lambda: full(folder), lambda: self.look(folder=folder, load_in=image("older"))):
+                with self.assertRaisesRegex(Problem, "holds another comparison"):
+                    other()
+        with tempfile.TemporaryDirectory() as folder:
+            full(folder)
+            with self.assertRaisesRegex(Problem, "holds another comparison"):
+                self.look(folder=folder)
+            self.assertFalse((Path(folder) / "projects").exists())
 
     def test_no_use(self):
         _, page = self.look(after=PHARO)
