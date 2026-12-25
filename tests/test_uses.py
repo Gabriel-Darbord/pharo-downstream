@@ -166,13 +166,15 @@ class UsesTest(unittest.TestCase):
 
     def test_a_class_whose_old_name_stays(self):
         """The change renames it, and the old name still works."""
-        said = "the change renames the class `Old` to `Bag`, and keeps the old name for now"
-        after = [{"kind": "global", "name": "Old", "class": "Bag class", "alias": "Bag"}]
+        said = "the change renames the class `Old` to `New`, and keeps the old name for now"
+        after = [cls("New"), {"kind": "global", "name": "Old", "class": "New class", "alias": "New"}]
         for code in (using("Mine", "run", {"use": "name", "name": "Old"}), mine("Sub", "Old"), method("Old", "mine", package="Mine")):
             found = look([cls("Old")], after, code)
             self.assertFound(DEPRECATED, said, found)
-            self.assertEqual(found[0][0]["instead"], "`Bag`")
+            self.assertEqual(found[0][0]["instead"], "`New`")
             self.assertSilent(look(after, after, code))
+            self.assertFound(DEPRECATED, "the change puts `New` in the place of the class `Old`, and keeps the old name for now",
+                             look([cls("Old"), cls("New")], after, code))
 
     def test_a_second_name_of_a_class(self):
         [use], _ = look([{"kind": "global", "name": "Old", "class": "Bag class", "alias": "Bag"}], [],

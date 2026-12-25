@@ -129,8 +129,8 @@ class Uses:
         what = f"the {'trait' if gone.get('isTrait') else 'class'} `{name}`"
         kept = self.kept_name(name)
         if kept:
-            self.add(DEPRECATED, kind, method, line, what, name, how, f"`{kept}`",
-                     f"the change renames {what} to `{kept}`, and keeps the old name for now")
+            said = f"puts `{kept}` in the place of {what}" if kept in self.old.classes else f"renames {what} to `{kept}`"
+            self.add(DEPRECATED, kind, method, line, what, name, how, f"`{kept}`", f"the change {said}, and keeps the old name for now")
             return
         renamed = gone.get("renamed")
         said = f"the change renames {what} to `{renamed}`" if renamed else None
