@@ -74,11 +74,23 @@ PlantedReader >> oldestOf: aPlantedArchive [
 ]
 
 { #category : 'accessing' }
+PlantedReader >> oldestOf: aPlantedArchive in: aDictionary [
+
+	^ aDictionary at: #oldest ifAbsent: [ aPlantedArchive oldest ]
+]
+
+{ #category : 'accessing' }
 PlantedReader >> oldestOfAll: things [
 
 	things printed.
 	things archiveFooter.
 	^ things oldest
+]
+
+{ #category : 'accessing' }
+PlantedReader >> oldestUpTo3: aPlantedArchive [
+
+	^ aPlantedArchive oldest
 ]
 
 { #category : 'accessing' }

@@ -70,6 +70,29 @@ class UsesTest(unittest.TestCase):
                          look([method("Context", "frames")], [], sending("frames", "unknown")))
         self.assertSilent(look([], [], sending("frames", "unknown")))
 
+    def test_what_self_new_answers_can_be_of_a_subclass(self):
+        for receiver in (["answer", ["self"], "new"], ["answer", ["super"], "new"], ["answer", ["answer", ["self"], "new"], "yourself"]):
+            code = [mine("Low", "Context"), sending("names", *receiver, owner="Low class"), mine("Sub", "Low")]
+            self.assertFound(CERTAIN, self.names_gone, look(self.gone, [], *code))
+            self.assertSilent(look(self.gone, [], *code, method("Sub", "names", package="Mine")))
+            self.assertSilent(look(self.gone, [], *code, method("Low", "names", package="Mine")))
+
+    def test_a_branch_that_perhaps_never_runs(self):
+        code = sending("names", "instance", "Context")
+        code["uses"][0]["unsure"] = True
+        self.assertEqual(look(self.gone, [], code), ([], {"names": 1}))
+
+    def test_a_class_with_another_superclass(self):
+        a, b = ([cls("Model", slots=["size"]), method("Model", "names"), cls("Settings", superclass)] for superclass in ("Model", "Object"))
+        moved = "the change makes `Settings` a subclass of `Object`, not of `Model`, so it loses the"
+        self.assertFound(CERTAIN, f"{moved} method `Model>>#names`", look(a, b, sending("names", "instance", "Settings")))
+        self.assertFound(CERTAIN, f"{moved} method `Model>>#names`",
+                         look(a, b, mine("Sub", "Settings"), sending("names", "self", owner="Sub")))
+        self.assertFound(CERTAIN, f"{moved} instance variable `size` of `Model`",
+                         look(a, b, mine("Sub", "Settings"), using("Sub", "run", {"use": "variable", "name": "size", "class": "Model"})))
+        self.assertSilent(look(a, b, sending("names", "instance", "Model")))
+        self.assertSilent(look(a, [*b, method("Settings", "names")], sending("names", "instance", "Settings")))
+
     def test_a_method_that_moved_up(self):
         self.assertSilent(look(self.gone, [method("Object", "names")], sending("names", "instance", "Context")))
 
@@ -100,9 +123,11 @@ class UsesTest(unittest.TestCase):
         self.assertSilent(look([method("Object", "twice")], [], sending("twice", "self"), method("Mine", "doesNotUnderstand:", package="Mine")))
 
     def test_a_method_named_after_another_image(self):
-        for name, found in (("upTo12", 0), ("inSqueak", 0), ("postLoadUpTo16", 1), ("upToTen", 1)):
-            code = {**sending("names", "instance", "Context"), "selector": name}
-            self.assertEqual(len(look(self.gone, [], code)[0]), found, name)
+        """Only `Pharo`, or a baseline, says that a number is a version of Pharo."""
+        for owner, name, found in (("Mine", "namesUpToPharo12", 0), ("Mine", "inSqueak", 0), ("Mine", "testUpTo3", 1), ("Mine", "upToPharo16", 1),
+                                   ("BaselineOfMine", "postLoadUpTo12", 0), ("BaselineOfMine", "postLoadUpTo16", 1), ("Mine", "upToTen", 1)):
+            code = {**sending("names", "instance", "Context"), "class": owner, "selector": name}
+            self.assertEqual(len(look(self.gone, [], mine("BaselineOfMine"), code)[0]), found, name)
 
     def test_a_replacement_that_pharo_names(self):
         old = method("Context", "names", "names\n\tself deprecated: 'Use #allNames' transformWith: '`@r names' -> '`@r allNames'.\n\t^ 1")
@@ -136,8 +161,18 @@ class UsesTest(unittest.TestCase):
     def test_a_class(self):
         named = using("Mine", "run", {"use": "name", "name": "Old"})
         self.assertFound(CERTAIN, "the change removes the class `Old`", look([cls("Old")], [], named))
-        self.assertSilent(look([cls("Old")], [{"kind": "global", "name": "Old", "class": "Bag class", "alias": "Bag"}], named))
+        self.assertSilent(look([cls("Old")], [{"kind": "global", "name": "Old", "class": "Bag"}], named))
         self.assertSilent(look([], [], named))
+
+    def test_a_class_whose_old_name_stays(self):
+        """The change renames it, and the old name still works."""
+        said = "the change renames the class `Old` to `Bag`, and keeps the old name for now"
+        after = [{"kind": "global", "name": "Old", "class": "Bag class", "alias": "Bag"}]
+        for code in (using("Mine", "run", {"use": "name", "name": "Old"}), mine("Sub", "Old"), method("Old", "mine", package="Mine")):
+            found = look([cls("Old")], after, code)
+            self.assertFound(DEPRECATED, said, found)
+            self.assertEqual(found[0][0]["instead"], "`Bag`")
+            self.assertSilent(look(after, after, code))
 
     def test_a_second_name_of_a_class(self):
         [use], _ = look([{"kind": "global", "name": "Old", "class": "Bag class", "alias": "Bag"}], [],

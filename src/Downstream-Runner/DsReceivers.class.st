@@ -160,6 +160,16 @@ DsReceivers >> isNil: aNode [
 ]
 
 { #category : 'accessing' }
+DsReceivers >> onlyValueOf: aNode [
+	"What a local variable is assigned, when the method assigns it once. Nil for every other node."
+
+	| values |
+	(aNode isVariable and: [ aNode variable isTempVariable ]) ifFalse: [ ^ nil ].
+	values := self assigned at: aNode variable ifAbsent: [ ^ nil ].
+	^ values size = 1 ifTrue: [ values first ]
+]
+
+{ #category : 'accessing' }
 DsReceivers >> sent [
 	"The messages that the method sends to each variable."
 

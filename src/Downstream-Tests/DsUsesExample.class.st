@@ -21,6 +21,14 @@ Class {
 }
 
 { #category : 'examples' }
+DsUsesExample >> askADictionary: aDictionary [
+
+	(aDictionary includesKey: #zork) ifTrue: [ self zork ].
+	aDictionary at: #older ifPresent: [ self older ].
+	^ aDictionary at: #newer ifAbsent: [ self newer ]
+]
+
+{ #category : 'examples' }
 DsUsesExample >> askFirst: anObject [
 
 	(anObject respondsTo: #zork) ifTrue: [ anObject zork ].
@@ -31,6 +39,29 @@ DsUsesExample >> askFirst: anObject [
 DsUsesExample >> expectNothing [
 
 	^ [ self zork ] on: MessageNotUnderstood do: [ nil ]
+]
+
+{ #category : 'examples' }
+DsUsesExample >> forAVersionMadeOfItself [
+
+	| version |
+	version := version + SystemVersion current major.
+	version < 12 ifTrue: [ ^ self older ].
+	^ self newer
+]
+
+{ #category : 'examples' }
+DsUsesExample >> forAVersionOfSomethingElse: aRequest [
+
+	aRequest version = 2 ifTrue: [ ^ self newer ].
+	^ self older
+]
+
+{ #category : 'examples' }
+DsUsesExample >> forAVersionThatIsGiven: aNumber [
+
+	SystemVersion current major >= aNumber ifTrue: [ ^ self newer ].
+	^ self older
 ]
 
 { #category : 'examples' }
@@ -45,6 +76,17 @@ DsUsesExample >> forOneVersion [
 
 	SystemVersion current major < 12 ifTrue: [ self older ] ifFalse: [ self newer ].
 	SystemVersion current major < 12 ifTrue: [ ^ self older ].
+	^ self newer
+]
+
+{ #category : 'examples' }
+DsUsesExample >> forOneVersionInAVariable [
+
+	| version isOld |
+	version := SystemVersion current major.
+	isOld := version < 12.
+	isOld ifTrue: [ self older ].
+	version < 12 ifTrue: [ ^ self older ].
 	^ self newer
 ]
 

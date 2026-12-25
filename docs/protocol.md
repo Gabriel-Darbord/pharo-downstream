@@ -35,6 +35,8 @@ The image never decides what a result means. The host does, from the journal and
 
 A use is a message, a name, a variable, a symbol or a pragma. A message also names its receiver as far as the code shows it: `self`, `super`, an instance of a class, a class, the answer of another message, or a variable together with all that the method sends to it.
 
+A use with `"unsure": true` is in a branch for one version of Pharo, and the image could not tell which version. The host then counts it as possible only.
+
 A line with `"unloaded": true` is about a package that is in the repository of the project, and that the load left out.
 
 The catalogue of Pharo itself has the same lines without the uses, and the names of all messages that its code sends.

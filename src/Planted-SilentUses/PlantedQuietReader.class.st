@@ -32,6 +32,15 @@ PlantedQuietReader >> oldest [
 ]
 
 { #category : 'accessing' }
+PlantedQuietReader >> oldestBeforeSomeVersion: aPlantedArchive [
+
+	| version |
+	version := SystemVersion current major.
+	version < 12 ifTrue: [ ^ aPlantedArchive oldest ].
+	^ nil
+]
+
+{ #category : 'accessing' }
 PlantedQuietReader >> oldestIfAny: aPlantedArchive [
 
 	^ (aPlantedArchive respondsTo: #oldest)

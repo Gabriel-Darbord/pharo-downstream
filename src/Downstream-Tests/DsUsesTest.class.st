@@ -24,11 +24,25 @@ DsUsesTest >> receiversOf: aSelector in: aMethodSelector [
 ]
 
 { #category : 'tests' }
+DsUsesTest >> testBranchForAVersionThatNothingSaysIsUnsure [
+
+	self assertCollection: (self unsureIn: #forAVersionThatIsGiven:) hasSameElements: #( 'newer' ).
+	self assertCollection: (self unsureIn: #forAVersionMadeOfItself) hasSameElements: #( 'older' ).
+	self assertCollection: (self valuesOf: 'selector' in: #forAVersionThatIsGiven:) includesAll: #( 'newer' 'older' )
+]
+
+{ #category : 'tests' }
 DsUsesTest >> testBranchForAnotherVersionIsLeftOut [
 
-	#( #forOneVersion #forNoVersionAfter ) do: [ :each |
+	#( #forOneVersion #forNoVersionAfter #forOneVersionInAVariable ) do: [ :each |
 			self assertCollection: (self valuesOf: 'selector' in: each) includesAny: #( 'newer' ).
 			self denyCollection: (self valuesOf: 'selector' in: each) includesAny: #( 'older' ) ]
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testKeyOfADictionaryIsNotAskedFor [
+
+	self assertCollection: (self valuesOf: 'selector' in: #askADictionary:) includesAll: #( 'zork' 'older' 'newer' )
 ]
 
 { #category : 'tests' }
@@ -113,10 +127,26 @@ DsUsesTest >> testVariableThatIsNotKnownHasItsNameAndItsMessages [
 ]
 
 { #category : 'tests' }
+DsUsesTest >> testVersionOfSomethingElseLeavesNothingOut [
+
+	self assertCollection: (self valuesOf: 'selector' in: #forAVersionOfSomethingElse:) includesAll: #( 'newer' 'older' ).
+	self assertEmpty: (self unsureIn: #forAVersionOfSomethingElse:)
+]
+
+{ #category : 'tests' }
 DsUsesTest >> testWhatIsAskedForFirstIsLeftOut [
 
 	self denyCollection: (self valuesOf: 'selector' in: #askFirst:) includesAny: #( 'zork' ).
 	self denyCollection: (self valuesOf: 'name' in: #askFirst:) includesAny: #( 'Zork' )
+]
+
+{ #category : 'private' }
+DsUsesTest >> unsureIn: aSelector [
+	"The messages in a branch for some versions of Pharo."
+
+	^ (self usesOf: aSelector) uses
+		  select: [ :each | (each includesKey: 'unsure') and: [ each includesKey: 'selector' ] ]
+		  thenCollect: [ :each | each at: 'selector' ]
 ]
 
 { #category : 'private' }

@@ -20,7 +20,8 @@ CREATION = ("new", "new:", "basicNew", "basicNew:")
 SAME = ("yourself", "copy", "deepCopy", "shallowCopy", "veryDeepCopy")
 ROOTS = ("Object", "ProtoObject")
 OTHERS = re.compile(r"Squeak|GemStone|VisualWorks|VASmalltalk|Cuis|Dolphin")
-OLDER = re.compile(r"(?:[Uu]pTo|[Uu]ntil|[Bb]efore)(?:Pharo)?(\d+)")
+OLDER = re.compile(r"(?:[Uu]pTo|[Uu]ntil|[Bb]efore)(Pharo)?(\d+)")
+BASELINE = re.compile(r"(BaselineOf|ConfigurationOf)[A-Z]")
 A_COPY = 0.8
 SHARED = 3
 SENDING = re.compile(r"perform|collect:|select:|reject:|detect:|sort|do:|send:|selector:|Satisfy:|groupedBy:|inject:|sum:|max:|min:"
@@ -67,13 +68,16 @@ class Uses:
         self.before, self.after = before.with_project(self.first), after.with_project(self.project)
         self.found = []
         self.guesses = {}
+        self.unsure = False  # whether the use that is looked at is in a branch that perhaps never runs in these images
 
     def all(self):
         """Answer what the project uses and no longer finds, the certain ones first. `guesses` then has the counts of the rest."""
         self.definitions()
         for method in filter(self.is_looked_at, self.project.methods.values()):
             for use in method.get("uses", ()):
+                self.unsure = use.get("unsure", False)
                 getattr(self, use["use"])(method, use)
+        self.unsure = False
         self.in_the_place_of_pharo()
         self.standing_for()
         unique = {}
@@ -85,14 +89,20 @@ class Uses:
         return (self.only is None or entry["package"] in self.only) and not self.is_for_another_image(entry)
 
     def is_for_another_image(self, entry):
-        """Whether the name of a method says that it is for another Smalltalk or an older Pharo, as in `postLoadUpTo12`."""
+        """Whether the name of a method says that it is for another Smalltalk or an older Pharo.
+
+        A number is a version when `Pharo` is before it, as in `namesUpToPharo12`, or in a baseline, as in `postLoadUpTo12`.
+        """
         name = entry.get("selector") or ""
+        if OTHERS.search(name):
+            return True
         last = OLDER.search(name)
-        return bool(OTHERS.search(name) or last and self.change.pharo and int(last[1]) < self.change.pharo)
+        is_version = last and (last[1] or BASELINE.match(entry["class"]))
+        return bool(is_version and self.change.pharo and int(last[2]) < self.change.pharo)
 
     def add(self, certainty, kind, method, line, gone, subject, how, instead="", removed=None):
         """Write down one use. `gone` names what the change took away, and `how` says what the method does with it."""
-        if certainty == POSSIBLE:
+        if certainty == POSSIBLE or self.unsure:
             self.guesses[subject] = self.guesses.get(subject, 0) + 1
             return
         self.found.append({"certainty": certainty, "kind": kind, "gone": gone, "subject": subject, "instead": instead or "", "how": how,
@@ -105,11 +115,23 @@ class Uses:
         return name in catalogue.classes or name in catalogue.globals
 
     def class_is_gone(self, name):
-        return bool(name) and name in self.change.removed_classes and not self.is_there(name, self.after)
+        """Whether the change took a class away. Its name can still be there, as another name of the class in its place."""
+        return bool(name) and name in self.change.removed_classes and (not self.is_there(name, self.after) or bool(self.kept_name(name)))
+
+    def kept_name(self, name):
+        """Answer the class that a name of a renamed class still stands for, or None."""
+        if name in self.after.classes:
+            return None
+        return self.after.globals.get(name, {}).get("alias")
 
     def add_class(self, certainty, kind, method, line, name, how):
         gone = self.change.removed_classes[name]
         what = f"the {'trait' if gone.get('isTrait') else 'class'} `{name}`"
+        kept = self.kept_name(name)
+        if kept:
+            self.add(DEPRECATED, kind, method, line, what, name, how, f"`{kept}`",
+                     f"the change renames {what} to `{kept}`, and keeps the old name for now")
+            return
         renamed = gone.get("renamed")
         said = f"the change renames {what} to `{renamed}`" if renamed else None
         self.add(certainty, kind, method, line, what, name, how, f"`{renamed}`" if renamed else "", said)
@@ -135,10 +157,10 @@ class Uses:
 
     def name(self, method, use):
         name = use["name"]
-        if self.is_there(name, self.after):
-            return
-        if name in self.change.removed_classes:
+        if self.class_is_gone(name):
             self.add_class(CERTAIN, "class", method, use["line"], name, "names it")
+        elif self.is_there(name, self.after):
+            return
         elif name in self.change.data["removedGlobals"]:
             alias = self.change.data["removedGlobals"][name]
             said = f"the change removes the name `{name}`, which was another name of the class `{alias}`" if alias else None
@@ -148,12 +170,8 @@ class Uses:
             self.lost_variable(method, use["line"], name)
 
     def variable(self, method, use):
-        if use["class"] in self.change.removed_classes or (use["class"], use["name"]) in self.variables_gone:
+        if use["class"] in self.old.classes:
             self.lost_variable(method, use["line"], use["name"])
-
-    @functools.cached_property
-    def variables_gone(self):
-        return {(v["class"], v["name"]) for v in self.change.removed_variables}
 
     def lost_variable(self, method, line, name):
         """A variable that the class of the method had from a class of Pharo. It can have moved up, and is then still there."""
@@ -161,8 +179,14 @@ class Uses:
         old, new = (self.variables_of(owner, c, method["class"] != owner) for c in (self.before, self.after))
         if name in old and name not in new:
             where, kind = old[name]
-            self.add(CERTAIN, "variable", method, line, f"the {kind} `{name}` of `{where}`", name, "uses it")
+            what, said = f"the {kind} `{name}` of `{where}`", None
+            if name in self.variables_of(where, self.new, method["class"] != owner):
+                said = self.lost_with_superclass(owner, where, what)
+                if not said:
+                    return
+            self.add(CERTAIN, "variable", method, line, what, name, "uses it", removed=said)
 
+    @functools.lru_cache(maxsize=None)
     def variables_of(self, owner, catalogue, class_side):
         """Answer {variable: (the class that has it, what it is)} for the methods of a class."""
         found, steps = {}, 0
@@ -203,16 +227,24 @@ class Uses:
             self.send_deprecated(method, use, selector)
 
     def send_to_known(self, method, use, selector, known, certainty, receiver):
-        if receiver[0] == "self":
+        own = self.is_own(receiver, known[0], method["class"])
+        if own:
             known = self.users(known[0])
         lost = [name for name in known if self.is_lost(name, selector)]
-        if not lost or len(lost) < len(known) and receiver[0] != "self":
+        if not lost or len(lost) < len(known) and not own:
             return
-        if receiver[0] == "self" and any(self.after.answered(sub, selector) for name in lost for sub in self.after.below(name)):
+        if own and any(self.after.answered(sub, selector) for name in lost for sub in self.after.below(name)):
             return
         how = {"self": f"sends `#{selector}` to itself", "super": f"sends `#{selector}` to super"}.get(
             receiver[0], f"sends `#{selector}` to {self.article(lost[0])}")
-        self.add_send(certainty, method, use["line"], selector, self.before.answered(lost[0], selector), how)
+        self.add_send(certainty, method, use["line"], selector, self.before.answered(lost[0], selector), how, name=lost[0])
+
+    @staticmethod
+    def is_own(receiver, known, owner):
+        """Whether a receiver is of the class of the method itself, as `self` and `self new` are. It can be of a subclass."""
+        while receiver[0] == "answer":
+            receiver = receiver[1]
+        return receiver[0] in ("self", "super") and known.removesuffix(" class") == owner.removesuffix(" class")
 
     @staticmethod
     def article(name):
@@ -245,15 +277,33 @@ class Uses:
                 found.setdefault(trait, []).append(name)
         return found
 
-    def add_send(self, certainty, method, line, selector, owner, how, kind="send"):
-        """`owner` is the class where the old image found the method. What the project itself lost is no news of Pharo."""
+    def add_send(self, certainty, method, line, selector, owner, how, kind="send", name=None):
+        """`owner` is the class where the old image found the method. What the project itself lost is no news of Pharo.
+
+        `name` is the class of the receiver, when it is known. The method can still be there, and this class be elsewhere.
+        """
         gone = self.change.removed.get((owner, selector))
         if gone is None and (owner, selector) in self.first.methods:
+            return
+        if name and self.new.answered(owner, selector):
+            said = self.lost_with_superclass(name, owner, f"the method `{owner}>>#{selector}`")
+            if said:
+                self.add(certainty, kind, method, line, f"the method `{owner}>>#{selector}`", selector, how, removed=said)
             return
         name = f"`{owner}>>#{selector}`"
         renamed = gone and gone.get("renamed")
         said = f"the change renames the method {name} to `#{renamed}`" if renamed else f"the change removes the method {name}"
         self.add(certainty, kind, method, line, f"the method {name}", selector, how, gone and gone["instead"], said)
+
+    def lost_with_superclass(self, name, owner, what):
+        """Answer how a class lost what is still in `owner`: the change gives it, or a class above it, another superclass."""
+        base, end = name.removesuffix(" class"), owner.removesuffix(" class")
+        while base != end and base in self.before.classes:
+            moved = self.change.superclasses.get(base)
+            if moved:
+                return f"the change makes `{base}` a subclass of `{moved['after'] or 'nil'}`, not of `{moved['before'] or 'nil'}`, so it loses {what}"
+            base = self.before.classes[base]["superclass"]
+        return None
 
     def send_to_unknown(self, method, use, selector, receiver):
         """Nothing says what the receiver is, so ask who can be: the classes that understand all that it is sent."""
@@ -330,7 +380,11 @@ class Uses:
         if kind == "answer" and depth < 6:
             known, certainty = self.class_of(receiver[1], owner, depth + 1)
             if len(known) == 1:
-                return self.answer_of(known[0], receiver[2], certainty)
+                found, certainty = self.answer_of(known[0], receiver[2], certainty)
+                if receiver[1][0] == "super" and found and found[0].removesuffix(" class") == known[0].removesuffix(" class"):
+                    # `super new` looks for its method above. What it answers is of the class of the method.
+                    return [found[0].replace(known[0].removesuffix(" class"), owner.removesuffix(" class"), 1)], certainty
+                return found, certainty
         return [], POSSIBLE
 
     def above(self, owner):
@@ -453,11 +507,11 @@ class Uses:
         was = self.old.answered(above, selector) if above in self.old.classes or above.endswith(" class") else self.before.answered(above, selector)
         if not was or (was, selector) not in self.old.methods:
             return
-        is_now = self.after.answered(above, selector)
+        is_now, is_there = self.after.answered(above, selector), self.new.answered(was, selector)
         rewritten = self.change.changed.get((was, selector))
         if self.is_no_longer_sent(selector) and not (is_now and was in ROOTS):
             self.add(LIKELY, "hook", method, 1, f"the method `{was}>>#{selector}`", selector, "overrides it, and nothing sends it any more",
-                     removed=f"the change removes the method `{was}>>#{selector}`" if is_now is None
+                     removed=f"the change removes the method `{was}>>#{selector}`" if is_now is None and not is_there
                      else f"the change removes all that sends `#{selector}`")
         elif is_now == was and rewritten and is_rewritten(rewritten) and not calls_super(method, selector):
             mine, old, new = (plain(text) for text in (method["source"], rewritten["before"], rewritten["source"]))

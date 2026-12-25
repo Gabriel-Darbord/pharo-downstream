@@ -17,7 +17,9 @@ Class {
 		'asked',
 		'described',
 		'seen',
-		'uses'
+		'uses',
+		'checks',
+		'unsure'
 	],
 	#category : 'Downstream-Runner',
 	#package : 'Downstream-Runner'
@@ -44,6 +46,7 @@ DsUses >> add: associations at: aPosition [
 	| use |
 	use := OrderedDictionary newFrom: associations.
 	use at: 'line' put: (lines count: [ :start | start <= aPosition ]).
+	unsure ifTrue: [ use at: 'unsure' put: true ].
 	(seen includes: use associations) ifTrue: [ ^ self ].
 	seen add: use associations.
 	uses add: use
@@ -125,21 +128,26 @@ DsUses >> asked [
 	^ asked ifNil: [
 			  asked := Set new.
 			  receivers ast allChildren do: [ :each |
-					  (self asksForNames: each) ifTrue: [
-							  each arguments do: [ :argument |
-								  (argument isLiteralNode and: [ argument value isString ]) ifTrue: [ asked add: argument value asString ] ] ] ].
+					  (self asksForName: each) ifTrue: [
+							  | name |
+							  name := each arguments first.
+							  (name isLiteralNode and: [ name value isString ]) ifTrue: [ asked add: name value asString ] ] ].
 			  asked ]
 ]
 
 { #category : 'testing' }
-DsUses >> asksForNames: aNode [
-	"Whether a message only asks if something is there. The method then has an answer for when it is not."
+DsUses >> asksForName: aNode [
+	"Whether a message only asks if something is there. The method then has an answer for when it is not. The key of a plain dictionary is no such name."
 
+	| first |
 	aNode isMessage ifFalse: [ ^ false ].
-	(#( #respondsTo: #canUnderstand: #includesSelector: #includesLocalSelector: #lookupSelector: #includesKey: #hasClassNamed:
-	    #includesClassNamed: ) includes: aNode selector) ifTrue: [ ^ true ].
+	(#( #respondsTo: #canUnderstand: #includesSelector: #includesLocalSelector: #lookupSelector: #hasClassNamed: #includesClassNamed: )
+		 includes: aNode selector) ifTrue: [ ^ true ].
 	(#( #classNamed: #classOrTraitNamed: ) includes: aNode selector) ifTrue: [ ^ (self isSentAMessage: aNode) not ].
-	^ (aNode selector includesSubstring: 'ifAbsent:') or: [ aNode selector includesSubstring: 'ifPresent:' ]
+	aNode selector = #includesKey: ifTrue: [ ^ self isEnvironment: aNode receiver ].
+	((aNode selector includesSubstring: 'ifAbsent:') or: [ aNode selector includesSubstring: 'ifPresent:' ]) ifFalse: [ ^ false ].
+	first := aNode selector copyUpTo: $:.
+	^ (first endsWith: 'Named') or: [ first = 'compiledMethodAt' or: [ self isEnvironment: aNode receiver ] ]
 ]
 
 { #category : 'describing' }
@@ -151,24 +159,39 @@ DsUses >> described [
 ]
 
 { #category : 'testing' }
+DsUses >> expectsNoAnswer: aNode [
+	"Whether a message handles what is not understood in its receiver."
+
+	^ aNode arguments anySatisfy: [ :each | each isVariable and: [ each name asString = 'MessageNotUnderstood' ] ]
+]
+
+{ #category : 'testing' }
 DsUses >> is: aNode leftOutBy: aParent [
 
-	aParent isMessage ifTrue: [
-			| index |
-			index := aParent arguments identityIndexOf: aNode.
-			index > 0 ifTrue: [
-				^ (DsVersionCheck includes: aParent) and: [ ((DsVersionCheck on: aParent source: source) runs: index) not ] ].
-			^ aNode isBlock and: [
-				  aParent arguments anySatisfy: [ :each | each isVariable and: [ each name asString = 'MessageNotUnderstood' ] ] ] ].
-	^ aParent isSequence and: [
-			  (aParent statements copyUpTo: aNode) anySatisfy: [ :each |
-				  (DsVersionCheck includes: each) and: [ (DsVersionCheck on: each source: source) endsMethod ] ] ]
+	| index |
+	aParent isSequence ifTrue: [
+			^ (aParent statements copyUpTo: aNode) anySatisfy: [ :each |
+				  (self versionCheckOf: each) ifNil: [ false ] ifNotNil: [ :check | check endsMethod ] ] ].
+	aParent isMessage ifFalse: [ ^ false ].
+	index := aParent arguments identityIndexOf: aNode.
+	index = 0 ifTrue: [ ^ aNode isBlock and: [ self expectsNoAnswer: aParent ] ].
+	^ (self versionCheckOf: aParent) ifNil: [ false ] ifNotNil: [ :check | check leavesOut: index ]
 ]
 
 { #category : 'testing' }
 DsUses >> isAskedFor: aString [
 
 	^ self asked includes: aString asString
+]
+
+{ #category : 'testing' }
+DsUses >> isEnvironment: aNode [
+	"Whether the node is what holds all the classes and globals, such as `Smalltalk globals` or `self class environment`."
+
+	aNode isVariable ifTrue: [ ^ aNode name asString = 'Smalltalk' ].
+	aNode isMessage ifFalse: [ ^ false ].
+	^ aNode selector = #environment or: [
+		  (#( #globals #image ) includes: aNode selector) and: [ self isEnvironment: aNode receiver ] ]
 ]
 
 { #category : 'testing' }
@@ -199,6 +222,19 @@ DsUses >> isSymbol: aNode [
 	^ aNode isLiteralNode and: [ aNode value isSymbol ]
 ]
 
+{ #category : 'testing' }
+DsUses >> isUnsure: aNode [
+	"Whether the node is in a branch for some versions of Pharo, and nothing says for which."
+
+	| child parent |
+	child := aNode.
+	[ (parent := child parent) isNil ] whileFalse: [
+			(parent isMessage and: [ (parent arguments identityIndexOf: child) > 0 ]) ifTrue: [
+				(self versionCheckOf: parent) ifNotNil: [ :check | check isUnsure ifTrue: [ ^ true ] ] ].
+			child := parent ].
+	^ false
+]
+
 { #category : 'adding' }
 DsUses >> nameAskedBy: aNode [
 	"The class or the global that a message finds by its name, such as `Smalltalk at: #Foo`."
@@ -208,9 +244,7 @@ DsUses >> nameAskedBy: aNode [
 	(#( #at: #classNamed: #classOrTraitNamed: ) includes: aNode selector) ifFalse: [ ^ nil ].
 	argument := aNode arguments first.
 	(argument isLiteralNode and: [ argument value isString ]) ifFalse: [ ^ nil ].
-	^ ((DsVersionCheck nodesOf: aNode receiver) anySatisfy: [ :each |
-		   (each isVariable and: [ each name asString = 'Smalltalk' ]) or: [ each isMessage and: [ each selector = #environment ] ] ])
-		  ifTrue: [ argument value ]
+	^ (self isEnvironment: aNode receiver) ifTrue: [ argument value ]
 ]
 
 { #category : 'accessing' }
@@ -250,6 +284,20 @@ DsUses >> uses [
 			  uses := OrderedCollection new.
 			  seen := Set new.
 			  described := OrderedCollection new.
-			  receivers ast allChildren do: [ :each | (self isLeftOut: each) ifFalse: [ self addNode: each ] ].
+			  receivers ast allChildren do: [ :each |
+					  (self isLeftOut: each) ifFalse: [
+							  unsure := self isUnsure: each.
+							  self addNode: each ] ].
 			  uses ]
+]
+
+{ #category : 'accessing' }
+DsUses >> versionCheckOf: aNode [
+	"The node as a condition on the version of Pharo, or nil."
+
+	checks ifNil: [ checks := IdentityDictionary new ].
+	^ checks at: aNode ifAbsentPut: [
+			  | check |
+			  check := DsVersionCheck on: aNode source: source receivers: receivers.
+			  check isVersionCheck ifTrue: [ check ] ]
 ]
