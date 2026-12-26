@@ -122,6 +122,7 @@
     ["likely", "PlantedReader>>#oldestOfAll:", "the change removes the method `PlantedArchive>>#oldest`"],
     ["likely", "PlantedReader>>#oldestUpTo3:", "the change removes the method `PlantedArchive>>#oldest`"],
     ["likely", "PlantedReader>>#oldestOf:in:", "the change removes the method `PlantedArchive>>#oldest`"],
+    ["likely", "PlantedReader>>#oldestOf:for:", "the change removes the method `PlantedArchive>>#oldest`"],
     ["certain", "PlantedMyArchive>>#hooks", "the change removes the method `PlantedArchive>>#hooks`"],
     ["certain", "PlantedExporter>>#export", "the change removes the method `PlantedArchive>>#oldest`"],
     ["certain", "PlantedReader>>#newest", "the change removes the method `PlantedArchive>>#newest`"],

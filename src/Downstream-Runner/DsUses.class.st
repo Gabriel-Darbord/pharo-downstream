@@ -13,7 +13,6 @@ Class {
 	#instVars : [
 		'receivers',
 		'lines',
-		'source',
 		'asked',
 		'described',
 		'seen',
@@ -272,7 +271,6 @@ DsUses >> send: aSelector of: aNode [
 { #category : 'accessing' }
 DsUses >> source: aString [
 
-	source := aString.
 	lines := OrderedCollection new.
 	aString lineIndicesDo: [ :start :end :endWithDelimiter | lines add: start ]
 ]
@@ -298,6 +296,6 @@ DsUses >> versionCheckOf: aNode [
 	checks ifNil: [ checks := IdentityDictionary new ].
 	^ checks at: aNode ifAbsentPut: [
 			  | check |
-			  check := DsVersionCheck on: aNode source: source receivers: receivers.
+			  check := DsVersionCheck on: aNode receivers: receivers.
 			  check isVersionCheck ifTrue: [ check ] ]
 ]

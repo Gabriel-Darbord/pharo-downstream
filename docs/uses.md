@@ -21,6 +21,7 @@ What a change takes away:
 - methods, classes, traits, class variables, instance variables, pools, globals, and second names of a class;
 - a method of a trait that a class no longer has;
 - a method or an instance variable that a class of Pharo had from its superclass, when the change gives this class another superclass;
+- a method or an instance variable of a class with a new name, when the new class does not have it. This counts also when the old name of the class stays;
 - a method that moved to the other side of its class;
 - a pragma that no code of Pharo looks for any more.
 
@@ -44,7 +45,7 @@ What a project changes in Pharo can also hide the change, or break with it:
 
 When Pharo itself says what to use now, the report says it too. The tool takes this from the deprecation that the method had, from a method or a class with almost the same source, and from the other side of the class.
 
-What the change only **deprecates** still works. It has its own part of the report, and is not a breakage. A class with a new name is there too, when Pharo keeps the old name for some time: `RBPatternParser` still stands for `OCPatternParser`.
+What the change only **deprecates** still works. It has its own part of the report, and is not a breakage. A class with a new name is there too, when Pharo keeps the old name for some time: `RBPatternParser` still stands for `OCPatternParser`. The old name works only for what the new class has. A message that the new class does not understand is a breakage.
 
 ## Certain, likely, or not said
 
@@ -64,7 +65,10 @@ Most of the possible ones are wrong. A change that removes `value` from one clas
 
 - **What already failed.** The tool compares the two images. A name that is unknown in both is no news.
 - **What asks first.** A message that a test such as `respondsTo:` asks for is there for another version. So is a class that the code looks for in the environment, as in `Smalltalk at: #Name ifAbsent: [ … ]`. A key of another dictionary asks for nothing.
-- **A branch for another version of Pharo.** A condition counts when it asks `SystemVersion`, or `Smalltalk version`. It can do this through a local variable that is assigned once. The tool runs the condition in the image, and leaves out the branch that does not run. When the condition needs something that only the running program knows, such as an argument, both branches stay, and their uses are only possible. The version of something else, such as a file or a request, is no version of Pharo.
+- **A branch for another version of Pharo.** A condition counts when it compares the version itself: `SystemVersion`, or `Smalltalk version`. It can do this through a local variable that is assigned once. The tool compares the version of the image, and leaves out the branch that does not run. It runs no code of the project for this. When the version is compared with something that only the running program knows, such as an argument, both branches stay, and their uses are only possible.
+  - A condition can have several parts, with `and:` or `or:`. The branch is left out when the part about the version is enough to decide. Otherwise its uses are reported.
+  - A condition about something that was only made with the version is no such condition. A file can have the version in its name, and `file exists` does not ask for the version. The uses in its branch are reported.
+  - The version of something else, such as a file or a request, is no version of Pharo.
 - **Packages for another version.** The tool also reads the packages that are in the repository of the project and that its baseline does not load. It leaves out those that are named after another version of Pharo or another Smalltalk, or that the baseline loads only there.
 - **Methods for another version**, when their name says it, such as `namesInSqueak` or `namesUpToPharo12`. In a baseline a number alone is enough, as in `postLoadUpTo12`. Elsewhere it is not: `testUpTo3` says nothing about Pharo.
 - **A package that the image already had.** A project can load a package of Pharo in the same version. It is compared with the image that the project was loaded in, so it does not count as code of the project.

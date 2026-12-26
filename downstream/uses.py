@@ -28,11 +28,26 @@ SENDING = re.compile(r"perform|collect:|select:|reject:|detect:|sort|do:|send:|s
                      r"|count:|action|value|callback|when", re.I)
 
 
-def adapted(project, before, change):
+def kept_names(change, after):
+    """Answer {the old name of a class: the class that it stands for now}, for the names that the change keeps."""
+    aliases = {name: after.globals.get(name, {}).get("alias") for name in change.removed_classes if name not in after.classes}
+    return {name: alias for name, alias in aliases.items() if alias in after.classes}
+
+
+def add_name(catalogue, name, other):
+    """Add a class that has nothing of its own, so that all that is asked about this name is looked up in the other class."""
+    if name not in catalogue.classes and other in catalogue.classes:
+        entry = catalogue.classes[other]
+        catalogue.classes[name] = {**entry, "name": name, "superclass": other, "traits": [], "pools": [], "slots": [], "classSlots": [],
+                                   "classVariables": [], "fromTraits": [], "classFromTraits": []}
+
+
+def adapted(project, before, after, change):
     """Answer the catalogue of a project as it would be with the change, when it was loaded only without it.
 
     A class loses what a trait of Pharo gave it and no longer has.
     """
+    kept = kept_names(change, after)
     both = before.with_project(project)
     found = Catalogue([])
     found.classes, found.methods = dict(project.classes), project.methods
@@ -44,11 +59,18 @@ def adapted(project, before, change):
             if trait in both.classes and trait not in used:
                 used.append(trait)
                 left += both.classes[trait].get("traits", ())
-        gone = {(owner.endswith(" class"), selector) for owner, selector in change.removed if owner.removesuffix(" class") in used}
+        gone = {(owner.endswith(" class"), selector) for owner, selector in change.removed
+                if owner.removesuffix(" class") in used and not after.answered(now(owner, kept), selector)}
         if gone:
             found.classes[name] = {**entry, "fromTraits": [s for s in entry.get("fromTraits", ()) if (False, s) not in gone],
                                    "classFromTraits": [s for s in entry.get("classFromTraits", ()) if (True, s) not in gone]}
     return found
+
+
+def now(name, kept):
+    """Answer the name that a class, or its class side, has with the change."""
+    base = name.removesuffix(" class")
+    return kept.get(base, base) + name[len(base):]
 
 
 class Uses:
@@ -63,9 +85,13 @@ class Uses:
         self.only = only
         without, with_change = loaded
         self.first = without or with_change
-        self.project = with_change or adapted(without, before, change)
+        self.project = with_change or adapted(without, before, after, change)
         self.old, self.new = before, after
         self.before, self.after = before.with_project(self.first), after.with_project(self.project)
+        self.kept = kept_names(change, self.after)
+        for old, new in self.kept.items():  # a load in one of the images says one name, and a load in the other one the other name
+            add_name(self.after, old, new)
+            add_name(self.before, new, old)
         self.found = []
         self.guesses = {}
         self.unsure = False  # whether the use that is looked at is in a branch that perhaps never runs in these images
@@ -116,25 +142,23 @@ class Uses:
 
     def class_is_gone(self, name):
         """Whether the change took a class away. Its name can still be there, as another name of the class in its place."""
-        return bool(name) and name in self.change.removed_classes and (not self.is_there(name, self.after) or bool(self.kept_name(name)))
-
-    def kept_name(self, name):
-        """Answer the class that a name of a renamed class still stands for, or None."""
-        if name in self.after.classes:
-            return None
-        return self.after.globals.get(name, {}).get("alias")
+        return bool(name) and name in self.change.removed_classes and (not self.is_there(name, self.after) or name in self.kept)
 
     def add_class(self, certainty, kind, method, line, name, how):
         gone = self.change.removed_classes[name]
         what = f"the {'trait' if gone.get('isTrait') else 'class'} `{name}`"
-        kept = self.kept_name(name)
-        if kept:
-            said = f"puts `{kept}` in the place of {what}" if kept in self.old.classes else f"renames {what} to `{kept}`"
-            self.add(DEPRECATED, kind, method, line, what, name, how, f"`{kept}`", f"the change {said}, and keeps the old name for now")
+        if name in self.kept:
+            self.add(DEPRECATED, kind, method, line, what, name, how, f"`{self.kept[name]}`",
+                     f"{self.replaced(name)}, and keeps the old name for now")
             return
         renamed = gone.get("renamed")
         said = f"the change renames {what} to `{renamed}`" if renamed else None
         self.add(certainty, kind, method, line, what, name, how, f"`{renamed}`" if renamed else "", said)
+
+    def replaced(self, name):
+        """Say what the change did to a class whose old name stays."""
+        kept, what = self.kept[name], f"the {'trait' if self.change.removed_classes[name].get('isTrait') else 'class'} `{name}`"
+        return f"the change puts `{kept}` in the place of {what}" if kept in self.old.classes else f"the change renames {what} to `{kept}`"
 
     def definitions(self):
         """A class or an extension of the project that needs a class that is gone. With the change, it can be missing."""
@@ -217,14 +241,27 @@ class Uses:
 
     def send(self, method, use):
         selector = use["selector"]
-        receiver = method["receivers"][use["receiver"]]
+        receiver = self.as_written(method, method["receivers"][use["receiver"]])
         known, certainty = self.class_of(receiver, method["class"])
+        named = self.class_named(receiver[1]) if receiver[0] == "variable" else None
         if known:
             self.send_to_known(method, use, selector, known, certainty, receiver)
+        elif named and self.before.answered(named, selector) and (selector in self.lost or self.is_lost(named, selector)):
+            self.send_to_named(method, use, selector, named, receiver)
         elif selector in self.lost:
             self.send_to_unknown(method, use, selector, receiver)
         elif selector in self.newly_deprecated and not self.is_ours(selector):
             self.send_deprecated(method, use, selector)
+
+    def as_written(self, method, receiver):
+        """A receiver with the class that the code names. An image with the change says the new class for the old name."""
+        if not self.kept or receiver[0] not in ("instance", "class", "answer"):
+            return receiver
+        if receiver[0] == "answer":
+            return ["answer", self.as_written(method, receiver[1]), receiver[2]]
+        names = {use["name"] for use in method["uses"] if use["use"] == "name"}
+        old = next((name for name, new in self.kept.items() if new == receiver[1] and name in names and new not in names), None)
+        return [receiver[0], old or receiver[1]]
 
     def send_to_known(self, method, use, selector, known, certainty, receiver):
         own = self.is_own(receiver, known[0], method["class"])
@@ -233,7 +270,7 @@ class Uses:
         lost = [name for name in known if self.is_lost(name, selector)]
         if not lost or len(lost) < len(known) and not own:
             return
-        if own and any(self.after.answered(sub, selector) for name in lost for sub in self.after.below(name)):
+        if own and any(self.after.answered(sub, selector) for name in lost for sub in self.below(name)):
             return
         how = {"self": f"sends `#{selector}` to itself", "super": f"sends `#{selector}` to super"}.get(
             receiver[0], f"sends `#{selector}` to {self.article(lost[0])}")
@@ -251,6 +288,10 @@ class Uses:
         if name.endswith(" class"):
             return f"the class `{name.removesuffix(' class')}`"
         return f"{'an' if name[0] in 'AEIOU' else 'a'} `{name}`"
+
+    def below(self, name):
+        """Answer the subclasses of a class with the change, under its old and its new name."""
+        return self.after.below(now(name, self.kept))
 
     def is_lost(self, name, selector):
         return self.lost_by(name, selector)
@@ -282,6 +323,9 @@ class Uses:
 
         `name` is the class of the receiver, when it is known. The method can still be there, and this class be elsewhere.
         """
+        given = self.before.find(owner, selector) if owner.removesuffix(" class") in self.first.classes else None
+        if given and (given["class"], selector) in self.change.removed:
+            owner = given["class"]  # a trait of Pharo gave it to a class of the project
         gone = self.change.removed.get((owner, selector))
         if gone is None and (owner, selector) in self.first.methods:
             return
@@ -296,24 +340,27 @@ class Uses:
         self.add(certainty, kind, method, line, f"the method {name}", selector, how, gone and gone["instead"], said)
 
     def lost_with_superclass(self, name, owner, what):
-        """Answer how a class lost what is still in `owner`: the change gives it, or a class above it, another superclass."""
+        """Answer how a class lost what is still in `owner`: the change gives it, or a class above it, another superclass or class in its place."""
         base, end = name.removesuffix(" class"), owner.removesuffix(" class")
         while base != end and base in self.before.classes:
+            if base in self.kept:
+                return f"{self.replaced(base)}, and `{self.kept[base]}` does not have {what}"
             moved = self.change.superclasses.get(base)
             if moved:
                 return f"the change makes `{base}` a subclass of `{moved['after'] or 'nil'}`, not of `{moved['before'] or 'nil'}`, so it loses {what}"
             base = self.before.classes[base]["superclass"]
         return None
 
+    def send_to_named(self, method, use, selector, named, receiver):
+        """The name of the variable says the class of the receiver. It can be of a subclass."""
+        if self.is_lost(named, selector) and not any(self.after.answered(sub, selector) for sub in self.below(named)):
+            self.add_send(LIKELY, method, use["line"], selector, self.before.answered(named, selector), f"sends `#{selector}` to `{receiver[1]}`",
+                          name=named)
+
     def send_to_unknown(self, method, use, selector, receiver):
         """Nothing says what the receiver is, so ask who can be: the classes that understand all that it is sent."""
         how = f"sends `#{selector}`" + (f" to `{receiver[1]}`" if receiver[0] == "variable" else "")
         owner = self.lost[selector][0]
-        named = self.class_named(receiver[1]) if receiver[0] == "variable" else None
-        if named and self.before.answered(named, selector):
-            if self.is_lost(named, selector) and not any(self.after.answered(s, selector) for s in self.after.below(named)):
-                self.add_send(LIKELY, method, use["line"], selector, self.before.answered(named, selector), how)
-            return
         if self.is_unknown_now(selector):
             self.add_send(CERTAIN if self.is_only_pharos(selector) else LIKELY, method, use["line"], selector, owner, how)
             return
@@ -354,6 +401,7 @@ class Uses:
             found.update(catalogue.below(owner))
         return found
 
+    @functools.lru_cache(maxsize=None)
     def class_named(self, variable):
         """Answer the class that the name of a variable says, such as `Context` for `aContext`, `oldContext` and `context`."""
         name = re.sub(r"^(an?|the|my|some)(?=[A-Z])", "", variable).rstrip("0123456789")
@@ -389,7 +437,7 @@ class Uses:
 
     def above(self, owner):
         side = " class" if owner.endswith(" class") else ""
-        entry = self.after.classes.get(owner.removesuffix(" class"))
+        entry = self.after.classes.get(now(owner, self.kept).removesuffix(" class"))
         if entry is None or entry.get("isTrait"):
             return []
         if entry["superclass"]:

@@ -93,6 +93,17 @@ class UsesTest(unittest.TestCase):
         self.assertSilent(look(a, b, sending("names", "instance", "Model")))
         self.assertSilent(look(a, [*b, method("Settings", "names")], sending("names", "instance", "Settings")))
 
+    def test_a_variable_named_after_a_class_with_another_superclass(self):
+        """The method is still in the old superclass, so it is not removed. Another class can have lost one with the same name."""
+        a, b = ([cls("Model"), method("Model", "names"), cls("Settings", superclass)] for superclass in ("Model", "Object"))
+        moved = "the change makes `Settings` a subclass of `Object`, not of `Model`, so it loses the method `Model>>#names`"
+        code = sending("names", "variable", "aSettings", ["names"])
+        for more in ([], self.gone):
+            self.assertFound(LIKELY, moved, look([*a, *more], b, code))
+            self.assertSilent(look([*a, *more], [*b, method("Settings", "names")], code))
+            self.assertSilent(look([*a, *more], b, code, mine("Sub", "Settings"), method("Sub", "names", package="Mine")))
+            self.assertSilent(look([*a, *more], b, sending("names", "variable", "aModel", ["names"])))
+
     def test_a_method_that_moved_up(self):
         self.assertSilent(look(self.gone, [method("Object", "names")], sending("names", "instance", "Context")))
 
@@ -175,6 +186,66 @@ class UsesTest(unittest.TestCase):
             self.assertSilent(look(after, after, code))
             self.assertFound(DEPRECATED, "the change puts `New` in the place of the class `Old`, and keeps the old name for now",
                              look([cls("Old"), cls("New")], after, code))
+
+    # The new class in the place of an old one, whose name stays
+
+    renamed = [cls("Newer"), {"kind": "global", "name": "Older", "class": "Newer class", "alias": "Newer"}]
+
+    def lost(self, found):
+        return [(u["certainty"], u["change"]) for u in found[0] if u["certainty"] != DEPRECATED]
+
+    def test_a_message_that_the_new_class_does_not_have(self):
+        gone = "the change removes the method `Older>>#log`"
+        for already in ([], [cls("Newer")]):
+            a = [cls("Older"), method("Older", "log"), *already]
+            for code, certainty in (([sending("log", "instance", "Older")], CERTAIN),
+                                    ([sending("log", "answer", ["class", "Older"], "new")], CERTAIN),
+                                    ([sending("log", "variable", "anOlder", ["log"])], LIKELY),
+                                    ([mine("Sub", "Older"), sending("log", "self", owner="Sub")], CERTAIN),
+                                    ([mine("Sub", "Older"), sending("log", "super", owner="Sub")], CERTAIN),
+                                    ([sending("log", "self", owner="Older")], CERTAIN)):
+                self.assertEqual(self.lost(look(a, [*self.renamed, method("Block", "log")], *code)), [(certainty, gone)], code)
+                self.assertEqual(self.lost(look(a, [*self.renamed, method("Newer", "log")], *code)), [], code)
+            below = [cls("Low", "Newer"), method("Low", "log")]
+            self.assertEqual(self.lost(look(a, [*self.renamed, *below], sending("log", "variable", "anOlder", ["log"]))), [])
+
+    def test_a_load_with_the_change_says_the_new_class(self):
+        code = sending("log", "answer", ["class", "Newer"], "new")
+        code["uses"].append({"use": "name", "name": "Older", "line": 2})
+        for already in ([], [cls("Newer")]):
+            a = [cls("Older"), method("Older", "log"), *already]
+            self.assertEqual(self.lost(look(a, [*self.renamed, method("Block", "log")], code, loaded_with=True)),
+                             [(CERTAIN, "the change removes the method `Older>>#log`")])
+            self.assertEqual(self.lost(look(a, [*self.renamed, method("Newer", "log")], code, loaded_with=True)), [])
+
+    def test_what_the_new_class_does_not_inherit(self):
+        a = [cls("Model", slots=["size"]), method("Model", "names"), cls("Older", "Model")]
+        said = "the change renames the class `Older` to `Newer`, and `Newer` does not have the"
+        used = using("Sub", "run", {"use": "variable", "name": "size", "class": "Model"})
+        model = [cls("Model", slots=["size"]), method("Model", "names")]
+        below = [cls("Newer", "Model"), self.renamed[1]]
+        for code, what in (([sending("names", "instance", "Older")], "method `Model>>#names`"),
+                           ([mine("Sub", "Older"), used], "instance variable `size` of `Model`")):
+            self.assertEqual(self.lost(look(a, [*model, *self.renamed], *code)), [(CERTAIN, f"{said} {what}")])
+            self.assertEqual(self.lost(look(a, [*model, *below], *code)), [])
+
+    def test_the_variables_of_the_new_class(self):
+        a, renamed = [cls("Older", slots=["size"])], self.renamed[1]
+        code = [mine("Sub", "Older"), using("Sub", "run", {"use": "variable", "name": "size", "class": "Older"})]
+        self.assertEqual(self.lost(look(a, [cls("Newer"), renamed], *code)),
+                         [(CERTAIN, "the change removes the instance variable `size` of `Older`")])
+        self.assertEqual(self.lost(look(a, [cls("Newer", slots=["size"]), renamed], *code)), [])
+
+    def test_the_methods_of_the_new_trait(self):
+        a = [cls("TOld", None, isTrait=True), method("TOld", "log")]
+        b = [cls("TNew", None, isTrait=True), {"kind": "global", "name": "TOld", "class": "TNew class", "alias": "TNew"}]
+        code = [mine("User", traits=["TOld"], fromTraits=["log"]), sending("log", "instance", "User")]
+        self.assertEqual(self.lost(look(a, b, *code)), [(CERTAIN, "the change removes the method `TOld>>#log`")])
+        self.assertEqual(self.lost(look(a, [*b, method("TNew", "log")], *code)), [])
+
+    def test_an_extension_of_a_class_whose_old_name_stays(self):
+        code = [method("Older", "mine", package="Mine"), sending("mine", "answer", ["class", "Older"], "new")]
+        self.assertEqual(self.lost(look([cls("Older")], self.renamed, *code)), [])
 
     def test_a_second_name_of_a_class(self):
         [use], _ = look([{"kind": "global", "name": "Old", "class": "Bag class", "alias": "Bag"}], [],

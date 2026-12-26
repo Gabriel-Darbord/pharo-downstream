@@ -74,6 +74,15 @@ PlantedReader >> oldestOf: aPlantedArchive [
 ]
 
 { #category : 'accessing' }
+PlantedReader >> oldestOf: aPlantedArchive for: aDictionary [
+
+	| thing |
+	thing := aDictionary at: SystemVersion current major printString ifAbsent: [ ^ nil ].
+	thing isEmpty ifTrue: [ ^ aPlantedArchive oldest ].
+	^ thing
+]
+
+{ #category : 'accessing' }
 PlantedReader >> oldestOf: aPlantedArchive in: aDictionary [
 
 	^ aDictionary at: #oldest ifAbsent: [ aPlantedArchive oldest ]

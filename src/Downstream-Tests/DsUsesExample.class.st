@@ -20,6 +20,18 @@ Class {
 	#package : 'Downstream-Tests'
 }
 
+{ #category : 'accessing' }
+DsUsesExample class >> keep: anObject [
+
+	^ Kept := anObject
+]
+
+{ #category : 'accessing' }
+DsUsesExample class >> kept [
+
+	^ Kept
+]
+
 { #category : 'examples' }
 DsUsesExample >> askADictionary: aDictionary [
 
@@ -39,6 +51,19 @@ DsUsesExample >> askFirst: anObject [
 DsUsesExample >> expectNothing [
 
 	^ [ self zork ] on: MessageNotUnderstood do: [ nil ]
+]
+
+{ #category : 'examples' }
+DsUsesExample >> forAThingNamedAfterTheVersion [
+
+	| name expired |
+	name := DsUsesExample keep: SystemVersion current major asString.
+	name isEmpty ifFalse: [ self newer ].
+	expired := SystemVersion current major < 12
+		           ifTrue: [ 3 ]
+		           ifFalse: [ self isLate ].
+	expired ifTrue: [ ^ self newest ].
+	^ self older
 ]
 
 { #category : 'examples' }
@@ -80,6 +105,17 @@ DsUsesExample >> forOneVersion [
 ]
 
 { #category : 'examples' }
+DsUsesExample >> forOneVersionAndMore: aBoolean [
+
+	(aBoolean and: [ SystemVersion current major < 12 ]) ifTrue: [ self older ].
+	(SystemVersion current major < 12 and: [ aBoolean ]) ifTrue: [ self older ].
+	(SystemVersion current major > 11 or: [ aBoolean ]) ifFalse: [ self older ].
+	(SystemVersion current major < 12) not ifFalse: [ self older ].
+	(SystemVersion current major > 11 and: [ aBoolean ]) ifTrue: [ self newer ].
+	(SystemVersion current major < 12 or: [ aBoolean ]) ifFalse: [ self newest ]
+]
+
+{ #category : 'examples' }
 DsUsesExample >> forOneVersionInAVariable [
 
 	| version isOld |
@@ -87,6 +123,17 @@ DsUsesExample >> forOneVersionInAVariable [
 	isOld := version < 12.
 	isOld ifTrue: [ self older ].
 	version < 12 ifTrue: [ ^ self older ].
+	^ self newer
+]
+
+{ #category : 'examples' }
+DsUsesExample >> forTheVersionInWords [
+
+	(#( 9 10 11 ) includes: SystemVersion current major) ifTrue: [ self older ].
+	(SystemVersion current version beginsWith: 'Pharo11') ifTrue: [ self older ].
+	(Smalltalk image version beginsWith: 'Pharo') ifFalse: [ self older ].
+	SystemVersion current highestUpdate < 110000 ifTrue: [ self older ].
+	SystemVersion current major * 10 + SystemVersion current minor < 120 ifTrue: [ self older ].
 	^ self newer
 ]
 

@@ -34,9 +34,24 @@ DsUsesTest >> testBranchForAVersionThatNothingSaysIsUnsure [
 { #category : 'tests' }
 DsUsesTest >> testBranchForAnotherVersionIsLeftOut [
 
-	#( #forOneVersion #forNoVersionAfter #forOneVersionInAVariable ) do: [ :each |
+	#( #forOneVersion #forNoVersionAfter #forOneVersionInAVariable #forTheVersionInWords ) do: [ :each |
 			self assertCollection: (self valuesOf: 'selector' in: each) includesAny: #( 'newer' ).
 			self denyCollection: (self valuesOf: 'selector' in: each) includesAny: #( 'older' ) ]
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testConditionAboutSomethingMadeWithTheVersionLeavesNothingOut [
+
+	self assertCollection: (self valuesOf: 'selector' in: #forAThingNamedAfterTheVersion) includesAll: #( 'newer' 'newest' 'older' ).
+	self assertEmpty: (self unsureIn: #forAThingNamedAfterTheVersion)
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testConditionIsNotRun [
+
+	DsUsesExample keep: nil.
+	(self usesOf: #forAThingNamedAfterTheVersion) uses.
+	self assert: DsUsesExample kept isNil
 ]
 
 { #category : 'tests' }
@@ -64,6 +79,15 @@ DsUsesTest >> testNames [
 
 	self assertCollection: (self valuesOf: 'name' in: #nameThings) includesAll: #( 'Zork' 'OrderedCollection' 'Kept' ).
 	self assertCollection: (self valuesOf: 'class' in: #nameThings) hasSameElements: #( 'DsUsesExample' )
+]
+
+{ #category : 'tests' }
+DsUsesTest >> testOnePartOfAConditionCanLeaveABranchOut [
+	"The part that asks for the version leaves the branch out when it decides alone. Otherwise the other part decides, and the branch can run."
+
+	self assertCollection: (self valuesOf: 'selector' in: #forOneVersionAndMore:) includesAll: #( 'newer' 'newest' ).
+	self denyCollection: (self valuesOf: 'selector' in: #forOneVersionAndMore:) includesAny: #( 'older' ).
+	self assertEmpty: (self unsureIn: #forOneVersionAndMore:)
 ]
 
 { #category : 'tests' }
