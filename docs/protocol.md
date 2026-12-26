@@ -12,7 +12,7 @@ The image never decides what a result means. The host does, from the journal and
 | --- | --- |
 | `journal` | where the image writes the journal |
 | `load` | what to load: `baseline`, `repository`, `groups`, and `files` that the project would download |
-| `inventory` | where the image writes the classes and methods that the load brought |
+| `inventory` | where the image writes the classes and methods that the load brought, see below |
 | `probes` | parts of the old image to put back before the load, see [causes](causes.md) |
 | `change` | a change to Pharo to load beside the project, see [used images](used-images.md) |
 | `packages` | patterns of the packages whose tests run |
@@ -21,6 +21,25 @@ The image never decides what a result means. The host does, from the journal and
 | `spies` | methods to watch while the tests run |
 | `settle` | seconds that background processes get to fail, after the load and after the tests |
 | `save` | whether the image saves itself at the end |
+
+## The inventory
+
+`inventory.jsonl` also has one JSON object per line. The image writes only what it reads in the code, and the host decides what that means.
+
+| Line | What it has |
+| --- | --- |
+| a package | its name, and the repository and folder that it comes from |
+| a class | its superclass, traits, variables and pools, and what its traits give it |
+| a method | its source, and its uses: each one with its line |
+| `unread` | a package or a file that the image could not read, and why |
+
+A use is a message, a name, a variable, a symbol or a pragma. A message also names its receiver as far as the code shows it: `self`, `super`, an instance of a class, a class, the answer of another message, or a variable together with all that the method sends to it.
+
+A use with `"unsure": true` is in a branch for one version of Pharo, and the image could not tell which version. The host then counts it as possible only.
+
+A line with `"unloaded": true` is about a package that is in the repository of the project, and that the load left out.
+
+The catalogue of Pharo itself has the same lines without the uses, and the names of all messages that its code sends.
 
 ## The journal
 

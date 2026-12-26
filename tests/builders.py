@@ -20,8 +20,9 @@ def cls(name, superclass="Object", package="Kernel", **more):
             "classSlots": [], "classVariables": [], **more}
 
 
-def method(owner, selector, source=None, protocol="accessing"):
-    return {"kind": "method", "class": owner, "selector": selector, "protocol": protocol, "source": source or f"{selector}\n\t^ self"}
+def method(owner, selector, source=None, protocol="accessing", package="Kernel", **more):
+    return {"kind": "method", "class": owner, "selector": selector, "protocol": protocol, "package": package,
+            "source": source or f"{selector}\n\t^ self", **more}
 
 
 def catalogue(*entries):

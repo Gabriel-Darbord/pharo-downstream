@@ -20,6 +20,8 @@ Before a comparison, the tool brings the mirrors that its projects load from up 
 
 So a dependency is normally at most one day older than its repository, also when the project itself is loaded at an old commit. An old commit of a project can therefore fail because a dependency has moved on. It then fails on both sides, and is not news.
 
+A mirror follows the default branch of its repository, also when the repository gives this role to another branch. A branch that a project file or a baseline names stays the one it names.
+
 ## Projects that Pharo contains
 
 Pharo contains Spec, NewTools, Iceberg, Roassal and others. When a project asks for another version of one of them, **the version of the image stays**. Its version is a part of what is compared: a change to Pharo is often a new version of Spec. With the version that the project asks for, the tool would compare the old Spec with the old Spec.
@@ -37,9 +39,25 @@ A run becomes a set of facts: a test passes, a background process stops with thi
 - A test that exists only without the change is new too, as *missing*. When the tests of a class cannot even be made any more, the report has the error once, under a name such as `FooTest (suite)`. A failing test that exists only with the change is not: there is nothing to compare it with.
 - A project without anything new costs one run on each side.
 
+## Looking at the code
+
+The run that loads a project also writes down its classes and methods, and what each method uses: messages, names, variables, symbols, pragmas. The image writes the same for all of Pharo once, for each of the two images. The host compares the two images of Pharo, and looks each use up in both. [What the projects still use](uses.md) has the rules.
+
+This needs no extra start of an image. `--no-tests` does only this part: one load for each project, and no tests.
+
 ## What is kept
 
 Downloads, mirrors, unpacked and prepared images stay in `~/.cache/pharo-downstream`, or in the folder that `DOWNSTREAM_HOME` or `--home` names. The tool downloads one thing at a time. You can delete this folder at any time, when no run is active.
+
+Prepared images take the most room, and are quick to make again. So are the inventories, which say what the code of a project uses. `clean` deletes those that nothing used for some time, or the oldest ones until the rest is small enough:
+
+```sh
+python3 -m downstream clean            # not used for 30 days
+python3 -m downstream clean --days 7
+python3 -m downstream clean --size 5   # keep at most 5 GB of them
+```
+
+It keeps the downloads, the mirrors and the unpacked images, because the image of a pull request may not be there to download again. It does nothing while a comparison runs.
 
 A download that stops in the middle is not kept, and begins again. When a server does not give a file, a list of builds or the image of a pull request any more, the tool takes what it downloaded the last time, and says so. This matters for pull requests, because Jenkins deletes old images.
 
