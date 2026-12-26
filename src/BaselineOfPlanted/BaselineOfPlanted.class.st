@@ -32,9 +32,11 @@ BaselineOfPlanted >> baseline: spec [
 
 { #category : 'accessing' }
 BaselineOfPlanted >> projectPackages [
-	"They do not require the library: it stands for Pharo, so the image has it already, changed or not."
+	"They do not require the library: it stands for Pharo, so the image has it already, changed or not.
+	No group has `Planted-Uses-CI` and `Planted-SilentUses-Pharo9`, as many repositories have packages that no baseline loads."
 
 	^ #( 'Planted-RemovedMethod' 'Planted-RenamedClass' 'Planted-ChangedAnswer' 'Planted-Override' 'Planted-HiddenChange'
 	     'Planted-OldFailure' 'Planted-RandomFailure' 'Planted-LoadError' 'Planted-EndlessLoop' 'Planted-FrozenImage'
-	     'Planted-Crash' 'Planted-BackgroundError' 'Planted-ResourceSetUp' 'Planted-AbsentResource' )
+	     'Planted-Crash' 'Planted-BackgroundError' 'Planted-ResourceSetUp' 'Planted-AbsentResource'
+	     'Planted-Uses' 'Planted-SilentUses' )
 ]

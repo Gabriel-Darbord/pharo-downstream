@@ -111,16 +111,24 @@ class Mirrors:
         return time.time() - last >= AGE and bool(git("-C", path, "config", "remote.origin.url", check=False))
 
     def refresh(self, path):
-        """Fetch, and answer whether a branch or a tag is not the same as before."""
+        """Fetch, and answer whether a branch, a tag or the choice of the default branch is not the same as before."""
         def names():
-            return git("-C", path, "for-each-ref", "refs/heads", "refs/tags")
+            return git("-C", path, "for-each-ref", "refs/heads", "refs/tags"), git("-C", path, "symbolic-ref", "HEAD", check=False)
 
         with self.store.lock("network"):
             before = names()
             git("-C", path, "fetch", "--quiet", "--prune", "origin")
+            self.follow_default_branch(path)
             (path / STAMP).touch()
             time.sleep(PAUSE)
             return names() != before
+
+    @staticmethod
+    def follow_default_branch(path):
+        """A fetch leaves the HEAD of a mirror as it was cloned. The repository can have another default branch since."""
+        said = re.match(r"ref: (refs/heads/\S+)\tHEAD$", git("-C", path, "ls-remote", "--symref", "origin", "HEAD"), re.M)
+        if said:
+            git("-C", path, "symbolic-ref", "HEAD", said[1])
 
     def commit(self, path, name=None):
         """Answer the full commit for a branch, a tag or a short commit; for None, of the default branch."""

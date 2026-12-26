@@ -29,7 +29,10 @@ PlantedChange >> apply [
 		addSummary;
 		changeAnswers;
 		plantLoops;
-		plantCrash
+		plantCrash;
+		changeArchive;
+		rewriteArchive;
+		removeClasses
 ]
 
 { #category : 'private' }
@@ -37,6 +40,26 @@ PlantedChange >> changeAnswers [
 
 	PlantedRate compile: 'percent ^ 25' classified: 'accessing'.
 	PlantedMeasure compile: 'currency ^ ''dollar''' classified: 'accessing'
+]
+
+{ #category : 'private - archive' }
+PlantedChange >> changeArchive [
+	"No test of a planted project shows this part. The code of `Planted-Uses` has one use of each thing that goes, and `Planted-SilentUses` has code that only looks like one.
+	The names are strings: a symbol here would count as code that still sends the message."
+
+	#( 'oldest' 'newest' 'dusty' 'carry:to:' 'hooks' 'archiveHeader' 'closeArchive' 'shelfLimit' 'youngest' ) do: [ :each |
+		PlantedArchive removeSelector: each asSymbol ].
+	TPlantedNamed removeSelector: 'nickname' asSymbol.
+	PlantedArchive class compile: 'shelfLimit ^ 20' classified: 'accessing'.
+	PlantedStore compile: 'youngest ^ ''the youngest''' classified: 'accessing'.
+	PlantedArchive
+		compile: 'lockArchive ^ ''nobody can read '' , self printString , '' from now on''' classified: 'initialization';
+		compile:
+			'biggest self deprecated: ''Use #youngest'' transformWith: ''`@archive biggest'' -> ''`@archive youngest''. ^ ''the biggest'''
+		classified: 'accessing';
+		compile: 'pages ^ 12' classified: 'accessing';
+		compile: 'prepareArchive ^ self' classified: 'initialization'.
+	PlantedVault compile: 'keep: anArchive ^ anArchive prepareArchive; printed' classified: 'adding'
 ]
 
 { #category : 'private' }
@@ -52,6 +75,18 @@ PlantedChange >> plantLoops [
 	PlantedLock compile: 'acquire [ [ true ] whileTrue ] valueUnpreemptively' classified: 'accessing'
 ]
 
+{ #category : 'private - archive' }
+PlantedChange >> removeClasses [
+
+	#( #PlantedRegister #PlantedUnits #TPlantedSorted ) do: [ :each | (Smalltalk classOrTraitNamed: each) removeFromSystem ].
+	Smalltalk globals removeKey: #PlantedDefaultArchive.
+	PlantedArchive
+		removeClassVarNamed: #Limit;
+		removeSlot: (PlantedArchive slotNamed: #folder);
+		removeSlot: (PlantedArchive slotNamed: #place).
+	PlantedStore addSlot: #place asSlot
+]
+
 { #category : 'private' }
 PlantedChange >> removeMethods [
 
@@ -64,4 +99,14 @@ PlantedChange >> removeMethods [
 PlantedChange >> renameClass [
 
 	PlantedLedger rename: #PlantedBook
+]
+
+{ #category : 'private - archive' }
+PlantedChange >> rewriteArchive [
+
+	PlantedArchive
+		compile: 'printed ^ ''An archive '' , self archiveFooter' classified: 'printing';
+		compile:
+			'exportOn: aStream (PlantedShelf new oldest substrings: '' '') do: [ :word | aStream << word ] separatedBy: [ aStream tab ]'
+		classified: 'printing'
 ]

@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 from downstream.builds import Builds, Image, series_of
 from downstream.fetch import download_latest, read_json_url
 from downstream.explain import LIKELY, Cause, Group
-from downstream.mirrors import AGE, STAMP, Mirrors
+from downstream.mirrors import AGE, STAMP, Mirrors, git
 from downstream.projects import Project, choose, read_projects
 from downstream.report import markdown
 from downstream.runner import Runner, version_line
@@ -46,6 +47,40 @@ class StoreTest(WithStore):
             self.assertEqual(self.store.abandoned(), [left])
             self.assertTrue(used.exists())
         self.assertFalse(used.exists())
+
+    def made(self):
+        """Three prepared images of 100 bytes, used 40, 20 and 0 days ago, and the load of a project, used 50 days ago."""
+        for name, days in (("prepared/old", 40), ("prepared/middle", 20), ("prepared/new", 0), ("inventories/a/P", 50)):
+            folder = self.store.folder(*name.split("/"))
+            (folder / "file").write_bytes(b"x" * 100)
+            then = time.time() - days * 24 * 3600
+            os.utime(folder, (then, then))
+        self.store.folder("downloads")
+
+    def left(self):
+        return sorted(path.name for _, _, path in self.store.made())
+
+    def test_clean_by_age(self):
+        self.made()
+        self.assertEqual(self.store.clean(days=30), ((2, 200), (2, 200)))
+        self.assertEqual(self.left(), ["middle", "new"])
+        self.assertFalse((self.store.root / "inventories" / "a").exists())
+        self.assertTrue((self.store.root / "downloads").exists())
+
+    def test_clean_by_size(self):
+        self.made()
+        self.store.clean(size=250)
+        self.assertEqual(self.left(), ["middle", "new"])
+        self.store.clean(days=10, size=1000)
+        self.assertEqual(self.left(), ["new"])
+        self.store.clean(size=0)
+        self.assertEqual(self.left(), [])
+
+    def test_nothing_is_cleaned_during_a_run(self):
+        self.made()
+        with self.store.shared("mirrors"), self.assertRaisesRegex(Problem, "a run is active"):
+            self.store.clean(days=0)
+        self.assertEqual(len(self.left()), 4)
 
     def test_the_last_line_of_a_journal_can_be_cut(self):
         path = self.store.folder("work") / "journal"
@@ -166,6 +201,22 @@ class RenewTest(WithStore):
         self.assertIn("o/project stays as it is", self.said[1])
         self.assertTrue(self.mirrors.is_old(self.mirrors.path("github.com", "o", "project")))
         self.assertEqual(self.mirrors.old([self.project]), [], "one command tries it once")
+
+    def test_the_default_branch_is_followed(self):
+        origin, path = self.store.folder("origins") / "project", self.mirrors.path("github.com", "o", "project")
+        self.git("-C", origin, "branch", "--quiet", "-m", "main", "dev")
+        self.commit("project")
+        self.assertEqual(self.mirrors.renew([path]), {path})
+        self.assertEqual(git("-C", path, "symbolic-ref", "HEAD"), "refs/heads/dev")
+        self.assertEqual(self.mirrors.commit(path), git("-C", origin, "rev-parse", "dev"))
+
+    def test_a_default_branch_that_is_another_one_with_the_same_commits(self):
+        origin, path = self.store.folder("origins") / "project", self.mirrors.path("github.com", "o", "project")
+        self.git("-C", origin, "branch", "dev")
+        self.mirrors.refresh(path)
+        self.assertFalse(self.mirrors.refresh(path))
+        self.git("-C", origin, "checkout", "--quiet", "dev")
+        self.assertTrue(self.mirrors.refresh(path))
 
     def test_it_says_which_mirrors_changed(self):
         self.commit("dependency", "v2")

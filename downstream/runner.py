@@ -5,6 +5,7 @@ hangs, and starts another one for the tests that are left. See docs/protocol.md.
 """
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ SCRIPT_LIMIT = 1200
 ONE_TEST_LIMIT = 300
 RESTARTS = 5
 MISSING_LIMIT = 80
+IN_THE_IMAGE = ("BaselineOfDownstream", "Downstream-Runner")  # what a prepared image holds: another version makes it again
 SUITE = " (suite)"  # after the name of a class: what fails is not one of its tests
 
 # A script of a report runs in a stock image, but takes the repositories from the mirrors. Metacello then asks a remote on
@@ -60,7 +62,7 @@ class Runner:
         self.load_limit = load_limit
         self.run_limit = run_limit
         self.log = log
-        self.version = digest_of_files(REPOSITORY / "src")
+        self.version = digest_of_files(REPOSITORY / "src", IN_THE_IMAGE)
 
     # Images
 
@@ -81,6 +83,7 @@ class Runner:
                         raise Problem(f"the runner does not load in {image.label}: {tail(work / 'output.txt')}")
                     for name in (PACKED, "catalogue.jsonl"):
                         shutil.move(work / name, building / name)
+            os.utime(folder)  # `clean` deletes what was not used for long
         return replace(image, folder=folder, file=image.file_name)
 
     def evaluate(self, image, work, code, limit):
@@ -99,12 +102,15 @@ class Runner:
                 "sandbox": self.sandbox.kind, "load": {}, "tests": {}, "background": [], "warnings": [], "conflicts": [],
                 "probeErrors": [], "missingPackages": [], "hits": [], "restarts": 0, "seconds": 0}
 
-    def load(self, image, project, folder, probes=()):
-        """Load `project` in `image`. Answer the record, and the loaded image in `folder`, or None when it did not load."""
+    def load(self, image, project, folder, probes=(), save=True):
+        """Load `project` in `image`. Answer the record, and the loaded image in `folder`, or None when it did not load.
+
+        Without `save`, only what the image wrote down about the project is kept.
+        """
         prepared = self.prepare(image)
         for _ in range(MISSING_LIMIT):
             record = self.new_record(image, project)
-            request = {"load": project.load_request(), "settle": project.settle, "probes": list(probes), "save": True}
+            request = {"load": project.load_request(), "settle": project.settle if save else 0, "probes": list(probes), "save": save}
             outcome, _, missing = self.start(prepared, project, record, request, folder)
             if not missing:
                 break
@@ -158,7 +164,7 @@ class Runner:
     def start(self, image, project, record, request, folder=None, change=None):
         """Start the image once. Answer how it ended, the test that ended it, and the repositories that it misses.
 
-        With `folder`, the image is saved there at the end.
+        With `folder`, what it saves at the end goes there: the image, and what it wrote down about the project.
         """
         began = time.time()
         with self.store.work_folder() as work:
@@ -173,7 +179,7 @@ class Runner:
             with open(work / "output.txt", "wb") as output:
                 code = f"DsRun runFile: '{self.sandbox.path(work, 'request.json')}'"
                 before = self.mirrors.there()
-                started = self.sandbox.start(image, work, ["eval", code], output, keep=PACKED if folder else "",
+                started = self.sandbox.start(image, work, ["eval", code], output, keep=PACKED if request.get("save") else "",
                                              display="display" in project.needs)
                 stop = self.watch(started, work / "journal.jsonl", self.load_limit if folder else self.test_limit + GRACE)
                 code, no_memory = self.sandbox.finish(started)

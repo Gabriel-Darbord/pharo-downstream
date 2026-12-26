@@ -7,9 +7,12 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
+MADE = ("prepared", "inventories")  # what the tool can make again without the network
 REPOSITORY = Path(__file__).resolve().parent.parent
+CLAIM = "comparison.json"
 
 
 class Problem(Exception):
@@ -75,6 +78,35 @@ class Store:
             shutil.rmtree(path, ignore_errors=True)
             os.close(handle)
 
+    def made(self):
+        """Answer the prepared images and the kept loads as (last use, size, path), the oldest first."""
+        entries = []
+        for path in [*self.folder("prepared").iterdir(), *self.folder("inventories").glob("*/*")]:
+            if path.is_dir():
+                size = sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
+                entries.append((path.stat().st_mtime, size, path))
+        return sorted(entries)
+
+    def clean(self, days=None, size=None):
+        """Delete what nobody used for some days, and then the oldest until the rest is not larger than `size` bytes.
+
+        Answer what was deleted, and what is left, each as (count, bytes). Nothing is deleted while a run is active.
+        """
+        with self.alone("mirrors") as alone:
+            if not alone:
+                raise Problem("a run is active, and it can need what is in the cache. Try again when it has ended")
+            entries = self.made()
+            left, gone = sum(entry[1] for entry in entries), []
+            for used, taken, path in entries:
+                if days is not None and time.time() - used > days * 24 * 3600 or size is not None and left > size:
+                    shutil.rmtree(path)
+                    gone.append(taken)
+                    left -= taken
+            for folder in self.folder("inventories").iterdir():
+                if folder.is_dir() and not any(folder.iterdir()):
+                    folder.rmdir()
+        return (len(gone), sum(gone)), (len(entries) - len(gone), left)
+
     def abandoned(self):
         """Answer the folders of runs that were killed: nobody holds their lock."""
         found = []
@@ -93,10 +125,24 @@ class Store:
         return found
 
 
-def digest_of_files(folder):
-    """A short name for the contents of a folder."""
+def claim(folder, settings, commits, started):
+    """Write down what a folder of reports is for, with the commits of its projects."""
+    write_json(folder / CLAIM, {"settings": settings, "commits": commits, "started": started})
+
+
+def claimed(folder, settings):
+    """Answer what was written down about a folder, or None. A folder that is for something else stays as it is."""
+    file = folder / CLAIM
+    found = read_json(file) if file.exists() else None
+    if found and found["settings"] != settings:
+        raise Problem(f"{folder} holds another comparison. Give another folder with --out, or delete it")
+    return found
+
+
+def digest_of_files(folder, only=("",)):
+    """A short name for the contents of a folder, or of some folders in it."""
     digest = hashlib.sha256()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+    for path in sorted(p for name in only for p in (folder / name).rglob("*") if p.is_file()):
         digest.update(str(path.relative_to(folder)).encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()[:12]

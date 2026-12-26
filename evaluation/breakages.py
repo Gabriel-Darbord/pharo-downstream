@@ -1,7 +1,7 @@
 """Run the tool on breakages that somebody else reported or fixed, and list what it says about each.
 
     python3 -m evaluation.breakages              # all of known-breakages.json, at the commit before the fix
-    python3 -m evaluation.breakages --fixed      # the same at the fix: nothing new is expected
+    python3 -m evaluation.breakages --fixed      # the same at the fix: nothing is expected
 
 A person compares the answer with the known cause: `docs/evaluation.md` holds that comparison.
 """
@@ -58,6 +58,9 @@ def main():
         for group in result["groups"]:
             print(f"  {len(group['tests'])} tests, {group['confidence']}: {group['cause']}")
             print(f"    {group['example']['name']}: {(group['example']['error'].get('text') or '')[:150]}", flush=True)
+        for thing in (result["uses"] or {"gone": []})["gone"]:
+            for place in thing["places"]:
+                print(f"  still used, {place['certainty']}: {place['method']} {place['how']}. {thing['change']}", flush=True)
     return 0
 
 
