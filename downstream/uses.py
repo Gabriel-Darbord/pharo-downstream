@@ -255,10 +255,10 @@ class Uses:
 
     def as_written(self, method, receiver):
         """A receiver with the class that the code names. An image with the change says the new class for the old name."""
-        if not self.kept or receiver[0] not in ("instance", "class", "answer"):
-            return receiver
         if receiver[0] == "answer":
             return ["answer", self.as_written(method, receiver[1]), receiver[2]]
+        if receiver[0] not in ("instance", "class") or receiver[1] not in self.kept.values():
+            return receiver
         names = {use["name"] for use in method["uses"] if use["use"] == "name"}
         old = next((name for name, new in self.kept.items() if new == receiver[1] and name in names and new not in names), None)
         return [receiver[0], old or receiver[1]]

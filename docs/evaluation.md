@@ -128,6 +128,10 @@ So a certain report can be believed, and a likely one is something to look at.
 
 **After a second review.** A reviewer read the rules, and found eleven faults that these changes did not show. For example, a comparison with `aRequest version` was taken for a test of the version of Pharo, and a use after it was missed. All of them are corrected, and tests show nearly all of them. The same runs were then made again. The 43 changes have the same 206 reports, and the whole year has the same 13 more. All of them have a link to their line now. In four large repositories that use FileTree, all 21,034 methods get the right link. Before, almost half of them had none.
 
+**After a third review.** Three more faults were found and corrected, each with a test. A condition about a thing that was only made with the version, such as a file with the version in its name, was taken for a test of the version. A method that a class lost with its superclass was sometimes called removed. A message that a renamed class no longer understands was missed when the old name of the class stays. The same runs gave the same uses again.
+
+The last two were also checked on all the classes of Pharo 14, from build 188 to 464 and from 464 to 830, with one made-up message for each method. All 893 methods that a class lost with its superclass or above it are reported. So are all 121 methods that a class in the place of an old one does not have. None of the 334 that it has is reported.
+
 ## False alarms
 
 The same build on both sides has no change in it, so everything that a report says is wrong.
